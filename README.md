@@ -1,0 +1,106 @@
+# Sound Archive v0.3
+
+独立的 iOS Sony 耳机数据档案工具。应用以本地数据为中心，不依赖 Sound Connect 的界面，也不会直接读取其他 App 的沙盒。
+
+## v0.3 更新
+
+- 中文界面重新组织：总览、指标、统计、设备、数据中心五个主入口。
+- 指标独立时间线：累计声音压力、累计聆听时长、单次使用时长、每日使用记录分别查看。
+- 累计型字段按设备分组计算相邻快照增量；处理数值下降和 `rtc_reset_counter` 变化，避免跨设备直接相减。
+- 统计视图：月度使用时长、设备使用分布、累计使用概览。
+- 设备档案：从 `StoredDevice.sqlite` 的 `ZSTOREDDEVICE.ZDATA` 及设备表提取型号、设备标识、颜色和固件信息（字段存在时）。
+- 数据合并：导入时按表名与规范化行内容生成哈希，不再把数据库文件名放进去重键，因此主库和内容相同的备份库可以跨文件去重。
+- 导出：将已解析记录、设备档案、导入历史和原始行 JSON 负载导出为 JSON 文件；尚未解析的 Realm 原文件不包含在导出中。
+- ZIP 解压增加路径遍历检查；SQLite 以只读方式打开。
+- 保留中国区 Sony 云端接口探测页；凭据仅在当前页面内存中使用，测试结束后清空。
+- GitHub Actions 使用 `macos-26` runner 构建未签名 IPA（部署目标仍为 iOS 27.0）。
+
+## 数据导入范围
+
+导入器扫描以下数据库：
+
+- `sl_main_data_repository.db`
+- `sl_backup_data_repository.db`
+- `your_headphones.db`
+- `MDRAdaptiveSoundControl.sqlite`
+- `StoredDevice.sqlite`
+
+SQLite 中的可读取表行会保留为 JSON 负载。已映射的字段包括：
+
+- `sl_log_data` / `sl_current_data`：`accumulated_sound_pressure`、`accumulated_view_time`、时间戳及重置计数器。
+- `yh_use_time` / `yh_asc_use_time`：开始时间、结束时间与单次时长。
+- `yh_headphones_usage_day`：日历日期。
+- `yh_badge`：徽章记录。
+- `ZSTOREDDEVICE`：设备 JSON 档案。
+
+`sl_main_data_repository.db` 与 `sl_backup_data_repository.db` 如果包含相同行，导入器会跨文件去重。去重依据是表名和规范化行 JSON；若 Sony 后续更改字段顺序或内容结构，仍需重新验证去重结果。
+
+## 指标口径与限制
+
+- `accumulated_sound_pressure` 和 `accumulated_view_time` 按累计快照处理，不会把快照值直接相加。
+- 时间线按设备分组，依据前后快照差值计算增量；检测到 `rtc_reset_counter` 改变或累计值下降时，以当前值作为新段起点。
+- `accumulated_view_time` 的原始单位尚未由已验证的数据库字典确认，因此以“原始计数（待核实）”显示，不擅自换算成小时或分钟。
+- `accumulated_sound_pressure` 也以原始计数显示；未取得 Sony 的标定/换算公式前，不转换为 dB。
+- `yh_use_time` 的毫秒时间戳用于计算单次使用时长。不同 App 版本字段语义可能变化，需要用真实导出包继续核验。
+- Realm 文件目前只识别并提示，不会伪装成已解析数据。`sl_main_data_repository.realm`、`yh_main_data_repository.realm` 等 Realm 数据库尚未解码。
+- Core Data、Realm 的 WAL/加密数据和 `daily_messages.sqlite` 尚未纳入完整解析流程。
+- 设备档案字段会因固件、机型和 Sound Connect 版本变化；没有匹配到设备标识时不会凭空创建设备。
+
+## 中国区云端接口研究（只读探测）
+
+基于用户提供的 Sound Connect iOS 13.4.0 HAR，探测器包含以下请求：
+
+| 用途 | 请求 |
+|---|---|
+| 匿名备份身份 | `GET /anoid?usage=HPC_Backup` |
+| 主数据 Realm 元数据 | `GET /media_data/sl_realm_backup_file/meta_data` |
+| 耳机使用数据 Realm 元数据 | `GET /media_data/yh_backup_file/meta_data` |
+| 设置属性索引 | `GET /data/property?data_usage=Backup_Sensitive` |
+| 设置属性详情 | `GET /data/property/{UUID}` |
+
+请求主机为 `https://hc.sens.bda.ndmdhs.com`。HAR 中这些 GET 请求出现过成功响应；这不能保证其他账户、其他时间或其他 App 版本同样成功。
+
+重要边界：
+
+1. `/anoid` 可能在 Sony 服务端创建临时匿名身份。它不是备份上传，但不应描述为完全没有服务端副作用。页面要求用户明确勾选后才允许执行。
+2. 其余接口当前只发 GET；客户端没有备份上传、恢复、覆盖或删除代码。
+3. Token 不自动刷新、不写入 SwiftData、不写入日志；用户需要手动提供临时 Access Token 和 `x-anon-share`。测试结束后页面清空输入。
+4. HAR 中观察到的 `/token` 是 POST 刷新令牌请求。本项目不调用它，也不采集 Sony 账号密码或复用 HAR 中的 Token。
+5. 元数据读取成功不等于已下载备份文件。HAR 尚未证明 Realm 备份文件本体的下载流程已完整掌握。
+6. HAR 中 `/media_data/yh_visualization_backup_file/meta_data` 返回 404，因此没有作为有效接口接入。
+
+**不要为了测试接口而在 Sound Connect 中执行可能覆盖本地数据的备份或恢复操作。** 云端探测与本地 ZIP 导入是分离流程。
+
+## 构建
+
+要求 Xcode 27、iOS 27 SDK、XcodeGen。
+
+```bash
+brew install xcodegen
+xcodegen generate
+xcodebuild -project SoundArchive.xcodeproj \
+  -scheme SoundArchive \
+  -sdk iphoneos \
+  -configuration Release \
+  -destination 'generic/platform=iOS' \
+  CODE_SIGNING_ALLOWED=NO \
+  build
+```
+
+## GitHub Actions
+
+仓库内 `.github/workflows/ios.yml` 使用 `macos-26` runner，直接对仓库中的源码执行 XcodeGen 与构建。
+
+首次设置时，GitHub 仓库必须先有 `.github/workflows/ios.yml` 才能触发 Actions；因此需要把该工作流文件也放入仓库（可从本 ZIP 的 `.github/workflows/ios.yml` 上传），然后将本 ZIP 放在仓库根目录。之后推送到 `main` 或手动运行 Workflow，会生成 `SoundArchive-unsigned.ipa` 并作为 Actions Artifact 上传。未签名 IPA 不能直接通过普通方式安装；侧载仍需要适用的签名流程。
+
+## 隐私与数据安全
+
+- ZIP 在应用沙盒临时目录解压；SQLite 以只读模式打开。
+- 不修改原始 ZIP、Sound Connect 数据库或 Sony 云端数据。
+- 本地数据保存在 SwiftData；JSON 导出由用户主动触发。
+- 云端探测凭据仅保存在页面内存中，不持久化；日志不输出 Token、匿名身份令牌或设置内容。
+- 应用没有内置账号密码采集、第三方数据上传或隐藏遥测功能。
+
+## 当前验证状态
+
+本版本源码已进行 Swift 语法解析检查；当前执行环境不是 macOS/Xcode，未在此处完成 iOS SDK 类型检查、Xcode Archive 或真机运行验证。请通过仓库 GitHub Actions 首次构建，以实际构建日志确认剩余的 SDK/API 兼容问题。

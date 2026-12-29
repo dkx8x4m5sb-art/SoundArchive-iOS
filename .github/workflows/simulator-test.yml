@@ -1,0 +1,311 @@
+name: Simulator Test
+
+# 在 GitHub macOS runner 的 iPhone 模拟器中执行三件事：
+#   1. 运行 XCTest 单元测试（SQLiteReader / ArchiveImporter）。
+#   2. 用合成备份 ZIP 做端到端导入，并断言导入结果。
+#   3. 全程录屏 + 分标签页截图，作为 artifact 上传。
+#
+# 测试数据全部由脚本合成，不含任何真实用户备份。
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  simulator-test:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          xcodebuild -version
+          xcode-select -p
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: List available simulators
+        run: xcrun simctl list devices available
+
+      - name: Pick highest available iOS runtime
+        run: |
+          set -euo pipefail
+          # project.yml 声明 deploymentTarget iOS 27.0，但 runner 的 Xcode 26.6
+          # 最高只提供 iOS 26.5 SDK。此时没有任何模拟器满足部署目标，
+          # xcodebuild 会报 "Unable to find a destination matching"。
+          INFO=$(xcrun simctl list runtimes --json | python3 -c "
+          import json,sys
+          data=json.load(sys.stdin)
+          best=None
+          for r in data.get('runtimes',[]):
+              if not r.get('isAvailable'): continue
+              name=r.get('name','')
+              if not name.startswith('iOS'): continue
+              ver=r.get('version','')
+              try: key=tuple(int(x) for x in ver.split('.')[:2])
+              except ValueError: continue
+              if best is None or key>best[0]:
+                  best=(key,ver,r['identifier'])
+          if best is None: sys.exit(1)
+          print(f\"{best[1]}|{best[2]}\")
+          ")
+
+          RT_VERSION="${INFO%%|*}"
+          RT_ID="${INFO##*|}"
+          echo "选用 iOS 运行时版本：$RT_VERSION ($RT_ID)"
+          echo "RT_VERSION=$RT_VERSION" >> "$GITHUB_ENV"
+          echo "RT_ID=$RT_ID" >> "$GITHUB_ENV"
+
+          # 必须在 xcodegen generate 之前改写 project.yml：destination 解析依据
+          # 的是工程内的部署目标，仅在 xcodebuild 命令行传
+          # IPHONEOS_DEPLOYMENT_TARGET 无法影响这一步。
+          # 改动只存在于本次 CI 运行，不提交回仓库。
+          sed -i.bak \
+            -e "s|iOS: \"27.0\"|iOS: \"${RT_VERSION}\"|" \
+            -e "s|IPHONEOS_DEPLOYMENT_TARGET: \"27.0\"|IPHONEOS_DEPLOYMENT_TARGET: \"${RT_VERSION}\"|" \
+            project.yml
+          rm -f project.yml.bak
+          echo "--- 改写后的部署目标 ---"
+          grep -nE "iOS:|IPHONEOS_DEPLOYMENT_TARGET" project.yml
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Boot iPhone simulator
+        run: |
+          set -euo pipefail
+          # 在选定运行时下选取一台 iPhone；找不到则新建。
+          UDID=$(xcrun simctl list devices available --json | python3 -c "
+          import json,sys,os
+          target=os.environ['RT_ID']
+          data=json.load(sys.stdin)
+          devices=data.get('devices',{}).get(target,[])
+          for d in devices:
+              if d.get('isAvailable') and d.get('name','').startswith('iPhone'):
+                  print(d['udid']); sys.exit(0)
+          sys.exit(1)
+          " || true)
+
+          if [ -z "${UDID:-}" ]; then
+            echo "该运行时下没有可用 iPhone，新建一台"
+            DEVICE_TYPE=$(xcrun simctl list devicetypes --json | python3 -c "
+          import json,sys
+          data=json.load(sys.stdin)
+          for t in data.get('devicetypes',[]):
+              if t.get('name','').startswith('iPhone'):
+                  print(t['identifier']); sys.exit(0)
+          sys.exit(1)
+          ")
+            UDID=$(xcrun simctl create "SoundArchive-Test" "$DEVICE_TYPE" "$RT_ID")
+          fi
+
+          echo "使用模拟器 UDID=$UDID"
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+
+      - name: Run unit tests
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          # 单元测试覆盖 SQLiteReader 与 ArchiveImporter；
+          # 测试数据由 FixtureBuilder 在运行时合成，仓库中不含任何备份文件。
+          xcodebuild \
+            -project SoundArchive.xcodeproj \
+            -scheme SoundArchive \
+            -sdk iphonesimulator \
+            -configuration Debug \
+            -destination "id=$SIM_UDID" \
+            -derivedDataPath build-sim \
+            -resultBundlePath artifacts/TestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            test 2>&1 | tee artifacts/unit-test.log
+          # xcodebuild 通过管道后退出码会被 tee 覆盖，这里显式校验结果。
+          grep -q "TEST SUCCEEDED" artifacts/unit-test.log
+
+      - name: Build app for simulator
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project SoundArchive.xcodeproj \
+            -scheme SoundArchive \
+            -sdk iphonesimulator \
+            -configuration Debug \
+            -destination "id=$SIM_UDID" \
+            -derivedDataPath build-sim \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Locate built app
+        run: |
+          set -euo pipefail
+          APP=$(find build-sim/Build/Products -maxdepth 2 -type d -name '*.app' \
+                ! -name 'ZIPFoundation.app' | head -n 1)
+          echo "定位到应用产物：$APP"
+          test -d "$APP"
+          echo "SIM_APP=$APP" >> "$GITHUB_ENV"
+
+      - name: Prepare synthetic backup archive
+        run: |
+          set -euo pipefail
+          # 生成结构与真实 Sony Sound Connect 备份一致的合成数据包。
+          # 设备标识与数值全部虚构，仅用于验证导入链路。
+          python3 - <<'PY'
+          import os, sqlite3, zipfile
+
+          root = "synthetic"
+          os.makedirs(root, exist_ok=True)
+
+          main_db = os.path.join(root, "sl_main_data_repository.db")
+          conn = sqlite3.connect(main_db)
+          conn.execute("""
+              CREATE TABLE sl_log_data (
+                  device_unique_id TEXT,
+                  corrected_time_stamp INTEGER,
+                  time_stamp INTEGER,
+                  accumulated_sound_pressure REAL,
+                  accumulated_view_time REAL,
+                  rtc_reset_counter INTEGER
+              )
+          """)
+          base = 1_763_000_000_000
+          for i in range(3):
+              conn.execute(
+                  "INSERT INTO sl_log_data VALUES (?,?,?,?,?,?)",
+                  ("SYNTH-DEVICE-A", base + i * 3_600_000,
+                   base // 1000 + i * 3600, (i + 1) * 12.5, i * 60, i // 2)
+              )
+          conn.execute("CREATE TABLE sl_device (unique_id TEXT, name TEXT, color INTEGER)")
+          conn.execute("INSERT INTO sl_device VALUES ('SYNTH-DEVICE-A', 'SYNTH WH-1000XM5', 7)")
+          conn.commit()
+          conn.close()
+
+          hp_db = os.path.join(root, "your_headphones.db")
+          conn = sqlite3.connect(hp_db)
+          conn.execute("""
+              CREATE TABLE yh_use_time (
+                  start_time INTEGER,
+                  end_time INTEGER,
+                  device_unique_id TEXT
+              )
+          """)
+          for i in range(2):
+              start = base + i * 7_200_000
+              conn.execute(
+                  "INSERT INTO yh_use_time VALUES (?,?,?)",
+                  (start, start + (i + 1) * 1_800_000, "SYNTH-DEVICE-A")
+              )
+          conn.commit()
+          conn.close()
+
+          with zipfile.ZipFile("synthetic-backup.zip", "w", zipfile.ZIP_DEFLATED) as z:
+              for name in sorted(os.listdir(root)):
+                  z.write(os.path.join(root, name),
+                          f"Library/Application Support/databases/{name}")
+
+          print("合成备份包已生成：synthetic-backup.zip")
+          PY
+          ls -la synthetic-backup.zip
+
+      - name: Install and run end-to-end import with recording
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          xcrun simctl install "$SIM_UDID" "$SIM_APP"
+
+          # 把合成 ZIP 与结果输出路径放进应用容器。
+          CONTAINER=$(xcrun simctl get_app_container "$SIM_UDID" com.dkx8x4m5sb.soundarchive data)
+          echo "应用数据容器：$CONTAINER"
+          cp synthetic-backup.zip "$CONTAINER/synthetic-backup.zip"
+
+          # 全程录屏：后台启动 recordVideo，结束时用 SIGINT 收尾。
+          xcrun simctl io "$SIM_UDID" recordVideo --codec=h264 artifacts/recording.mp4 &
+          REC_PID=$!
+          sleep 3
+
+          # 启动应用：自动导入合成 ZIP、写出结果 JSON、并巡览五个标签页。
+          SIMCTL_CHILD_SOUND_ARCHIVE_TEST_ZIP="$CONTAINER/synthetic-backup.zip" \
+          SIMCTL_CHILD_SOUND_ARCHIVE_TEST_RESULT="$CONTAINER/import-result.json" \
+          SIMCTL_CHILD_SOUND_ARCHIVE_TEST_TOUR=1 \
+            xcrun simctl launch "$SIM_UDID" com.dkx8x4m5sb.soundarchive
+
+          # 巡览五个标签页，每页间隔 2.5s（见 AutomationHooks）。
+          for i in 1 2 3 4 5 6 7 8; do
+            sleep 2
+            xcrun simctl io "$SIM_UDID" screenshot "artifacts/shot-0$i.png"
+          done
+
+          # 给巡览留足时间后收尾录屏。
+          sleep 6
+          kill -INT "$REC_PID" || true
+          wait "$REC_PID" || true
+          sleep 2
+
+          cp "$CONTAINER/import-result.json" artifacts/import-result.json 2>/dev/null || true
+
+      - name: Assert end-to-end import result
+        run: |
+          set -euo pipefail
+          RESULT=artifacts/import-result.json
+          if [ ! -f "$RESULT" ]; then
+            echo "::error::应用未写出导入结果，导入链路失败"
+            exit 1
+          fi
+          echo "--- 导入结果 ---"
+          cat "$RESULT"
+          echo
+
+          python3 - <<'PY'
+          import json, sys
+
+          with open("artifacts/import-result.json") as f:
+              data = json.load(f)
+
+          status = data.get("status")
+          inserted = data.get("inserted", 0)
+          duplicates = data.get("duplicates", 0)
+          files = data.get("discoveredFiles", [])
+
+          failures = []
+          if status != "ok":
+              failures.append(f"导入状态异常：{status}（{data.get('message')}）")
+          # v0.3 起：sl_log_data 每行产出压力 + 聆听时长两条记录（3×2=6），
+          # 加上 sl_device 1 行、yh_use_time 2 行，共 9 条。
+          if inserted != 9:
+              failures.append(f"期望新增 9 条，实际 {inserted}")
+          if duplicates != 0:
+              failures.append(f"首次导入不应有重复，实际 {duplicates}")
+          for name in ("sl_main_data_repository.db", "your_headphones.db"):
+              if name not in files:
+                  failures.append(f"未发现数据库 {name}")
+
+          if failures:
+              for item in failures:
+                  print(f"::error::{item}")
+              sys.exit(1)
+
+          print("端到端导入断言通过：新增 9 条、无重复、数据库全部识别")
+          PY
+
+      - name: Collect diagnostics
+        if: always()
+        run: |
+          mkdir -p artifacts
+          xcrun simctl listapps "$SIM_UDID" > artifacts/installed-apps.txt 2>&1 || true
+          xcrun simctl spawn "$SIM_UDID" log show --last 5m \
+            --predicate 'process == "Sound Archive"' \
+            > artifacts/app-log.txt 2>&1 || true
+          ls -la artifacts || true
+
+      - name: Shutdown simulator
+        if: always()
+        run: xcrun simctl shutdown "$SIM_UDID" || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: simulator-test-media
+          path: artifacts/
+          if-no-files-found: warn
