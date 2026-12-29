@@ -32,8 +32,8 @@ jobs:
       - name: Pick highest available iOS runtime
         run: |
           set -euo pipefail
-          # project.yml 的部署目标为 iOS 17.0，低于 runner 上任意可用 iOS 运行时，
-          # 无需改写部署目标即可匹配到模拟器。
+          # project.yml 的部署目标为 iOS 26.0（RootView 使用了 iOS 26 才可用的 glassEffect），
+          # runner 的 Xcode 26.x 提供 iOS 26.x 运行时，可直接匹配到模拟器。
           INFO=$(xcrun simctl list runtimes --json | python3 -c "
           import json,sys
           data=json.load(sys.stdin)
