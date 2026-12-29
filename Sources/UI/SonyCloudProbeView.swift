@@ -20,9 +20,9 @@ struct SonyCloudProbeView: View {
 
             Section("测试凭据") {
                 DisclosureGroup("填写临时凭据", isExpanded: $showTokenFields) {
-                    SecureField("Sony Access Token（不含 Bearer 前缀）", text: $accessToken, axis: .vertical)
+                    SecureField("Sony Access Token（不含 Bearer 前缀）", text: $accessToken)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    SecureField("x-anon-share 请求头", text: $anonymousShare, axis: .vertical)
+                    SecureField("x-anon-share 请求头", text: $anonymousShare)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     Text("Access Token 填入 /token 响应中的 access_token；x-anon-share 填入 /anoid 请求的同名请求头。两者都属于敏感凭据，只在本机页面内存中使用，切勿发送给他人。")
                         .font(.caption).foregroundStyle(.secondary)
