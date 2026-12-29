@@ -67,7 +67,7 @@ final class CloudRealmImporter {
                 report.warnings.append("\(className) 记录数 \(total) 超过上限，仅处理前 \(maxRowsPerTable) 条。")
             }
             for index in 0..<count {
-                let object = objects[index]
+                let object = objects[UInt(index)]
                 let row = objectToRow(object)
                 guard !row.isEmpty else { continue }
                 try ingest(row: row, table: className, mediaKey: mediaKey, context: context, report: &report)
@@ -103,7 +103,7 @@ final class CloudRealmImporter {
             var items: [Any] = []
             let count = min(Int(array.count), 200)
             for index in 0..<count {
-                items.append(convert(array[index], depth: depth + 1) ?? NSNull())
+                items.append(convert(array[UInt(index)], depth: depth + 1) ?? NSNull())
             }
             return items
         }
@@ -111,7 +111,7 @@ final class CloudRealmImporter {
             var items: [Any] = []
             let count = min(Int(results.count), 200)
             for index in 0..<count {
-                items.append(convert(results[index], depth: depth + 1) ?? NSNull())
+                items.append(convert(results[UInt(index)], depth: depth + 1) ?? NSNull())
             }
             return items
         }
