@@ -253,7 +253,8 @@ struct RootView: View {
                 }
                 Section("中国区 Sony 云端") {
                     NavigationLink { SonyCloudProbeView() } label: { Label("只读接口测试", systemImage: "icloud.and.arrow.down") }
-                    Text("仅在你主动进入并点击测试后发起请求。接口探测不执行备份、恢复、覆盖或删除。匿名身份接口可能创建临时服务端身份，尚不能视为零副作用。")
+                    NavigationLink { CloudBackupSyncView() } label: { Label("云端备份同步", systemImage: "arrow.triangle.2.circlepath") }
+                    Text("仅在你主动进入并点击操作后发起请求。接口探测不执行备份、恢复、覆盖或删除；云端备份同步只读下载云端备份并导入本机，不会上传或覆盖云端数据。匿名身份接口可能创建临时服务端身份，尚不能视为零副作用。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("导入历史") {

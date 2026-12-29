@@ -8,6 +8,9 @@ packages:
   ZIPFoundation:
     url: https://github.com/weichsel/ZIPFoundation.git
     from: 0.9.19
+  RealmSwift:
+    url: https://github.com/realm/realm-swift.git
+    from: 20.0.6
 targets:
   SoundArchive:
     type: application
@@ -52,6 +55,8 @@ targets:
         CODE_SIGN_STYLE: Automatic
     dependencies:
       - package: ZIPFoundation
+      - package: RealmSwift
+        product: Realm
 
   SoundArchiveTests:
     type: bundle.unit-test
@@ -70,6 +75,10 @@ targets:
     dependencies:
       - target: SoundArchive
       - package: ZIPFoundation
+      - package: RealmSwift
+        product: Realm
+      - package: RealmSwift
+        product: RealmSwift
 
 schemes:
   SoundArchive:
