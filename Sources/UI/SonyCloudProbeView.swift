@@ -8,6 +8,8 @@ struct SonyCloudProbeView: View {
     @State private var errorMessage: String?
     @State private var showTokenFields = false
     @State private var acknowledgeAnonymousIdentity = false
+    @State private var showSonyLogin = false
+    @State private var loginNotice: String?
 
     var body: some View {
         List {
@@ -19,6 +21,14 @@ struct SonyCloudProbeView: View {
             }
 
             Section("测试凭据") {
+                Button {
+                    showSonyLogin = true
+                } label: {
+                    Label("登录 Sony 账号（手机号 / 验证码）", systemImage: "person.crop.circle.badge.checkmark")
+                }
+                if let loginNotice {
+                    Text(loginNotice).font(.caption).foregroundStyle(.secondary)
+                }
                 DisclosureGroup("填写临时凭据", isExpanded: $showTokenFields) {
                     SecureField("Sony Access Token（不含 Bearer 前缀）", text: $accessToken)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -69,7 +79,8 @@ struct SonyCloudProbeView: View {
             }
 
             Section("当前已知限制") {
-                Text("HAR 中捕获到的是 Token 刷新请求，不包含首次登录授权流程。此测试不会自动登录，也不会刷新或保存 Token。")
+                Text("可通过「登录 Sony 账号」用手机号 + 验证码登录并自动获取 Access Token；Token 仅保存在当前页面内存，测试结束后清空，不写入磁盘或日志。")
+                Text("登录使用 OAuth2 授权码 + PKCE，登录页为索尼中国会员页（login.sonystyle.com.cn）；需要配置 Sound Connect 的 client_id 才能发起。")
                 Text("Realm 元数据 GET 返回成功不代表备份文件已下载。当前 HAR 尚未证明存在可直接下载备份文件的接口。")
                 Text("若返回 401/403，可能是令牌过期、匿名身份不匹配、接口权限限制或请求头要求尚未完整确认。")
             }
@@ -79,6 +90,13 @@ struct SonyCloudProbeView: View {
         .alert("接口测试", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button("确定", role: .cancel) { errorMessage = nil }
         } message: { Text(errorMessage ?? "") }
+        .sheet(isPresented: $showSonyLogin) {
+            SonyLoginSheet { token in
+                accessToken = token
+                showTokenFields = true
+                loginNotice = "已登录 Sony 账号，Access Token 已自动填入（仅保存在当前页面内存）。"
+            }
+        }
     }
 
     @MainActor
