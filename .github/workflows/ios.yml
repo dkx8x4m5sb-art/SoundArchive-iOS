@@ -53,6 +53,19 @@ jobs:
           set -euo pipefail
           APP="build/Build/Products/Release-iphoneos/SoundArchive.app"
           test -d "$APP"
+          # SwiftPM 的 Realm 是动态库，在 CODE_SIGNING_ALLOWED=NO 下不会被 Xcode 自动嵌入，
+          # 这里手动拷入 Frameworks，否则安装后启动会因找不到 Realm.framework 崩溃。
+          PKG="build/Build/Products/Release-iphoneos/PackageFrameworks"
+          if [ -d "$PKG" ]; then
+            mkdir -p "$APP/Frameworks"
+            for fw in "$PKG"/*.framework; do
+              [ -d "$fw" ] || continue
+              base="$(basename "$fw")"
+              rm -rf "$APP/Frameworks/$base"
+              cp -R "$fw" "$APP/Frameworks/$base"
+              echo "已嵌入 $base"
+            done
+          fi
           mkdir -p ipa/Payload
           cp -R "$APP" ipa/Payload/
           cd ipa
