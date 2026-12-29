@@ -23,6 +23,9 @@ targets:
         # Sound Connect 中国区 OAuth client_id（从 Sound Connect 抓包 /token 请求体
         # 或授权 URL 的 client_id 参数获取）。以 REPLACE 开头的占位值视为未配置。
         SonyAuthClientID: REPLACE_WITH_SOUND_CONNECT_CLIENT_ID
+        # INFOPLIST_KEY_ 对这两个自定义/文档共享键不起作用，直接写进 Info.plist。
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         CFBundleURLTypes:
           - CFBundleURLName: com.dkx8x4m5sb.soundarchive
             CFBundleURLSchemes:
@@ -38,8 +41,6 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Sound Archive
-        INFOPLIST_KEY_UIFileSharingEnabled: YES
-        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
         # 必须提供启动屏配置，否则 iOS 会以兼容模式运行：界面四周留黑边、
         # 触摸坐标错位（表现为文件选择器点不中、无法确认）。
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
