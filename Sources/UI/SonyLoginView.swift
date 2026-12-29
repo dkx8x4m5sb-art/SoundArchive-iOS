@@ -54,10 +54,17 @@ struct SonyLoginSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var pkce = SonyPKCE()
+    @State private var manualClientID = ""
     @State private var isExchanging = false
     @State private var errorMessage: String?
 
     private let config = SonyAuthConfig.cn()
+
+    /// Info.plist 未配置时，允许在当前会话手动粘贴 client_id（仅内存，不落盘）。
+    private var effectiveConfig: SonyAuthConfig {
+        let trimmed = manualClientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? config : SonyAuthConfig.cn(clientID: trimmed)
+    }
 
     var body: some View {
         NavigationStack {
@@ -82,14 +89,21 @@ struct SonyLoginSheet: View {
 
     @ViewBuilder
     private var content: some View {
-        if config.clientID.isEmpty {
-            ContentUnavailableView(
-                "缺少 SonyAuthClientID",
-                systemImage: "key.slash",
-                description: Text("在 project.yml 的 info.properties.SonyAuthClientID 中填入 Sound Connect 的 OAuth client_id 后才能发起登录。")
-            )
-        } else if let authorizeURL = try? SonyOAuthClient(config: config).makeAuthorizationURL(pkce: pkce) {
-            SonyLoginWebView(url: authorizeURL, redirectScheme: config.redirectScheme) { callbackURL in
+        if effectiveConfig.clientID.isEmpty {
+            VStack(spacing: 14) {
+                ContentUnavailableView(
+                    "缺少 SonyAuthClientID",
+                    systemImage: "key.slash",
+                    description: Text("需要 Sound Connect 的 OAuth client_id 才能发起登录。可在此粘贴一次，或写入 project.yml 的 info.properties.SonyAuthClientID 后重新构建。")
+                )
+                TextField("粘贴 client_id（仅保存在当前会话内存）", text: $manualClientID)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .textFieldStyle(.roundedBorder)
+                    .padding(.horizontal, 24)
+            }
+        } else if let authorizeURL = try? SonyOAuthClient(config: effectiveConfig).makeAuthorizationURL(pkce: pkce) {
+            SonyLoginWebView(url: authorizeURL, redirectScheme: effectiveConfig.redirectScheme) { callbackURL in
                 handleCallback(callbackURL)
             }
             .overlay {
@@ -116,7 +130,7 @@ struct SonyLoginSheet: View {
             errorMessage = "授权失败：\(description)"
             return
         }
-        guard let code = SonyOAuthClient(config: config).authorizationCode(from: callbackURL), !code.isEmpty else {
+        guard let code = SonyOAuthClient(config: effectiveConfig).authorizationCode(from: callbackURL), !code.isEmpty else {
             errorMessage = "授权回调缺少 code 参数。"
             return
         }
@@ -127,7 +141,7 @@ struct SonyLoginSheet: View {
         isExchanging = true
         Task {
             do {
-                let token = try await SonyOAuthClient(config: config).exchange(code: code, verifier: pkce.verifier)
+                let token = try await SonyOAuthClient(config: effectiveConfig).exchange(code: code, verifier: pkce.verifier)
                 onSuccess(token.accessToken)
                 dismiss()
             } catch {

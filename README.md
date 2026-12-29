@@ -13,7 +13,7 @@
 - 导出：将已解析记录、设备档案、导入历史和原始行 JSON 负载导出为 JSON 文件；尚未解析的 Realm 原文件不包含在导出中。
 - ZIP 解压增加路径遍历检查；SQLite 以只读方式打开。
 - 保留中国区 Sony 云端接口探测页；凭据仅在当前页面内存中使用，测试结束后清空。
-- 探测页新增「登录 Sony 账号（手机号 / 验证码）」：内嵌官方登录页走 OAuth2 授权码 + PKCE，登录成功后自动填入 Access Token（仅内存，不落盘）。需要在 `project.yml` 的 `info.properties.SonyAuthClientID` 填入 Sound Connect 的 OAuth `client_id`；未配置时会显示提示而不发起授权。
+- 探测页新增「登录 Sony 账号（手机号 / 验证码）」：内嵌官方登录页走 OAuth2 授权码 + PKCE，登录成功后自动填入 Access Token（仅内存，不落盘）。需要在 `project.yml` 的 `info.properties.SonyAuthClientID` 填入 Sound Connect 的 OAuth `client_id`，或直接在登录面板中粘贴一次（仅当前会话内存）；未配置时不会发起授权。
 - GitHub Actions 使用 `macos-26` runner 构建未签名 IPA（部署目标为 iOS 26.0）。
 
 ## 数据导入范围
