@@ -3,6 +3,7 @@ import SwiftData
 import CryptoKit
 import Realm
 import Realm.Dynamic
+import Realm.Private
 
 struct CloudBackupImportReport: Sendable {
     var inserted = 0
@@ -60,9 +61,10 @@ final class CloudRealmImporter {
             let className = schema.className
             report.tables += 1
             let objects = realm.allObjects(className)
-            let count = min(objects.count, maxRowsPerTable)
-            if objects.count > maxRowsPerTable {
-                report.warnings.append("\(className) 记录数 \(objects.count) 超过上限，仅处理前 \(maxRowsPerTable) 条。")
+            let total = Int(objects.count)
+            let count = min(total, maxRowsPerTable)
+            if total > maxRowsPerTable {
+                report.warnings.append("\(className) 记录数 \(total) 超过上限，仅处理前 \(maxRowsPerTable) 条。")
             }
             for index in 0..<count {
                 let object = objects[index]
@@ -99,7 +101,7 @@ final class CloudRealmImporter {
         }
         if let array = value as? RLMArray<RLMObject> {
             var items: [Any] = []
-            let count = min(array.count, 200)
+            let count = min(Int(array.count), 200)
             for index in 0..<count {
                 items.append(convert(array[index], depth: depth + 1) ?? NSNull())
             }
@@ -107,7 +109,7 @@ final class CloudRealmImporter {
         }
         if let results = value as? RLMResults<RLMObject> {
             var items: [Any] = []
-            let count = min(results.count, 200)
+            let count = min(Int(results.count), 200)
             for index in 0..<count {
                 items.append(convert(results[index], depth: depth + 1) ?? NSNull())
             }
@@ -316,7 +318,12 @@ final class CloudRealmImporter {
     }
 
     private func json(_ object: [String: Any]) -> String {
-        let safe: Any = JSONSerialization.isValidJSONObject(object) ? object : ["raw": String(describing: object)]
+        let safe: Any
+        if JSONSerialization.isValidJSONObject(object) {
+            safe = object
+        } else {
+            safe = ["raw": String(describing: object)]
+        }
         let data = (try? JSONSerialization.data(withJSONObject: safe, options: [.sortedKeys])) ?? Data("{}".utf8)
         return String(data: data, encoding: .utf8) ?? "{}"
     }
