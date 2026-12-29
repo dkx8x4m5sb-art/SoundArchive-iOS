@@ -27,7 +27,7 @@ struct SonyAuthConfig: Sendable {
         )
     }
 
-    /// 从 Info.plist（project.yml 的 INFOPLIST_KEY_SonyAuthClientID）读取授权客户端标识。
+    /// 从 Info.plist（由 project.yml 的 info.properties.SonyAuthClientID 生成）读取授权客户端标识。
     /// 未配置或仍是占位符时返回空字符串，登录页会提示缺少配置。
     static var configuredClientID: String {
         if let value = ProcessInfo.processInfo.environment["SONY_AUTH_CLIENT_ID"], !value.isEmpty {

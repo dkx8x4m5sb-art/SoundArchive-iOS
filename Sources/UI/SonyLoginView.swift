@@ -86,7 +86,7 @@ struct SonyLoginSheet: View {
             ContentUnavailableView(
                 "缺少 SonyAuthClientID",
                 systemImage: "key.slash",
-                description: Text("在 project.yml 的 INFOPLIST_KEY_SonyAuthClientID 中填入 Sound Connect 的 OAuth client_id 后才能发起登录。")
+                description: Text("在 project.yml 的 info.properties.SonyAuthClientID 中填入 Sound Connect 的 OAuth client_id 后才能发起登录。")
             )
         } else if let authorizeURL = try? SonyOAuthClient(config: config).makeAuthorizationURL(pkce: pkce) {
             SonyLoginWebView(url: authorizeURL, redirectScheme: config.redirectScheme) { callbackURL in

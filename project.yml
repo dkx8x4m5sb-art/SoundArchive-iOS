@@ -15,6 +15,18 @@ targets:
     sources:
       - path: Sources
       - path: Resources
+    # Xcode 的 INFOPLIST_KEY_ 构建设置只对内置键生效，自定义键（SonyAuthClientID、
+    # CFBundleURLTypes）必须写进 Info.plist 再与生成项合并。该文件由 XcodeGen 生成。
+    info:
+      path: Info.plist
+      properties:
+        # Sound Connect 中国区 OAuth client_id（从 Sound Connect 抓包 /token 请求体
+        # 或授权 URL 的 client_id 参数获取）。以 REPLACE 开头的占位值视为未配置。
+        SonyAuthClientID: REPLACE_WITH_SOUND_CONNECT_CLIENT_ID
+        CFBundleURLTypes:
+          - CFBundleURLName: com.dkx8x4m5sb.soundarchive
+            CFBundleURLSchemes:
+              - headphonesconnect
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.dkx8x4m5sb.soundarchive
@@ -32,9 +44,6 @@ targets:
         # 触摸坐标错位（表现为文件选择器点不中、无法确认）。
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
-        # Sound Connect 中国区 OAuth client_id（从 Sound Connect 抓包 /token 请求体
-        # 或授权 URL 的 client_id 参数获取）。以 REPLACE 开头的占位值视为未配置。
-        INFOPLIST_KEY_SonyAuthClientID: "REPLACE_WITH_SOUND_CONNECT_CLIENT_ID"
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         # 应用图标：由 Assets.xcassets 中的单张 1024 图自动生成各尺寸。
