@@ -76,7 +76,7 @@ targets:
       - target: SoundArchive
       - package: ZIPFoundation
       - package: RealmSwift
-        product: RealmSwift
+        product: Realm
 
 schemes:
   SoundArchive:

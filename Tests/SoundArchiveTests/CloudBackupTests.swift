@@ -1,50 +1,57 @@
 import XCTest
 import SwiftData
-import RealmSwift
+import Realm
 @testable import SoundArchive
 
 // MARK: - 合成 Realm 测试模型（类名与字段名与 Sound Connect 云端备份一致，数值均为虚构）
+// 注意：测试目标与 App 一样只链接 Realm（ObjC 动态库），不使用 RealmSwift 产品，
+// 否则同一进程会同时加载两个包含 RLM* 类的动态库并导致运行时崩溃。
 
 @objc(class_NSlDevice)
-final class FixtureSlDevice: Object {
-    @Persisted var uniqueId: String = ""
-    @Persisted var name: String = ""
-    @Persisted var color: Int = 0
+@objcMembers
+final class FixtureSlDevice: RLMObject {
+    dynamic var uniqueId: String = ""
+    dynamic var name: String = ""
+    dynamic var color: Int = 0
 }
 
 @objc(class_NSlLogDataTwsL)
-final class FixtureSlLog: Object {
-    @Persisted var nSlDevice: FixtureSlDevice?
-    @Persisted var timeStamp: Int64 = 0
-    @Persisted var rtcResetCounter: Int = 0
-    @Persisted var accumulatedViewTime: Int = 0
-    @Persisted var accumulatedSoundPressure: Int = 0
-    @Persisted var correctedTimeStamp: Int64 = 0
-    @Persisted var ambientTime: Int = 0
+@objcMembers
+final class FixtureSlLog: RLMObject {
+    dynamic var nSlDevice: FixtureSlDevice?
+    dynamic var timeStamp: Int64 = 0
+    dynamic var rtcResetCounter: Int = 0
+    dynamic var accumulatedViewTime: Int = 0
+    dynamic var accumulatedSoundPressure: Int = 0
+    dynamic var correctedTimeStamp: Int64 = 0
+    dynamic var ambientTime: Int = 0
 }
 
 @objc(class_YhDevice)
-final class FixtureYhDevice: Object {
-    @Persisted var deviceId: String = ""
-    @Persisted var deviceName: String = ""
-    @Persisted var modelColor: Int = 0
+@objcMembers
+final class FixtureYhDevice: RLMObject {
+    dynamic var deviceId: String = ""
+    dynamic var deviceName: String = ""
+    dynamic var modelColor: Int = 0
 }
 
 @objc(class_YhUseTime)
-final class FixtureYhUseTime: Object {
-    @Persisted var startTime: Int64 = 0
-    @Persisted var endTime: Int64 = 0
-    @Persisted var accumulatedTime: Int64 = 0
-    @Persisted var deviceInformation: FixtureYhDevice?
+@objcMembers
+final class FixtureYhUseTime: RLMObject {
+    dynamic var startTime: Int64 = 0
+    dynamic var endTime: Int64 = 0
+    dynamic var accumulatedTime: Int64 = 0
+    dynamic var deviceInformation: FixtureYhDevice?
 }
 
 @objc(class_YhHeadphonesUsageDay)
-final class FixtureUsageDay: Object {
-    @Persisted var year: Int = 0
-    @Persisted var month: Int = 0
-    @Persisted var day: Int = 0
-    @Persisted var dayOfYear: Int = 0
-    @Persisted var deviceInformation: FixtureYhDevice?
+@objcMembers
+final class FixtureUsageDay: RLMObject {
+    dynamic var year: Int = 0
+    dynamic var month: Int = 0
+    dynamic var day: Int = 0
+    dynamic var dayOfYear: Int = 0
+    dynamic var deviceInformation: FixtureYhDevice?
 }
 
 // MARK: - 测试
@@ -108,51 +115,50 @@ final class CloudBackupTests: XCTestCase {
 
         let fixtureURL = directory.appendingPathComponent("fixture.realm")
         let copyURL = directory.appendingPathComponent("fixture-copy.realm")
-        let configuration = Realm.Configuration(
-            fileURL: fixtureURL,
-            schemaVersion: 0,
-            objectTypes: [
-                FixtureSlDevice.self, FixtureSlLog.self,
-                FixtureYhDevice.self, FixtureYhUseTime.self, FixtureUsageDay.self
-            ]
-        )
-        let realm = try Realm(configuration: configuration)
-        try realm.write {
-            let slDevice = FixtureSlDevice()
-            slDevice.uniqueId = "SL-TEST-1"
-            slDevice.name = "WH-1000XM5"
-            slDevice.color = 2
-            realm.add(slDevice)
+        let configuration = RLMRealmConfiguration()
+        configuration.fileURL = fixtureURL
+        configuration.schemaVersion = 0
+        configuration.objectClasses = [
+            FixtureSlDevice.self, FixtureSlLog.self,
+            FixtureYhDevice.self, FixtureYhUseTime.self, FixtureUsageDay.self
+        ]
+        let realm = try RLMRealm(configuration: configuration)
+        realm.beginWriteTransaction()
+        let slDevice = FixtureSlDevice()
+        slDevice.uniqueId = "SL-TEST-1"
+        slDevice.name = "WH-1000XM5"
+        slDevice.color = 2
+        realm.add(slDevice)
 
-            let log = FixtureSlLog()
-            log.nSlDevice = slDevice
-            log.timeStamp = 1_700_000_100_000
-            log.correctedTimeStamp = 1_700_000_100_000
-            log.accumulatedSoundPressure = 12345
-            log.accumulatedViewTime = 6789
-            log.rtcResetCounter = 1
-            realm.add(log)
+        let log = FixtureSlLog()
+        log.nSlDevice = slDevice
+        log.timeStamp = 1_700_000_100_000
+        log.correctedTimeStamp = 1_700_000_100_000
+        log.accumulatedSoundPressure = 12345
+        log.accumulatedViewTime = 6789
+        log.rtcResetCounter = 1
+        realm.add(log)
 
-            let yhDevice = FixtureYhDevice()
-            yhDevice.deviceId = "YH-TEST-1"
-            yhDevice.deviceName = "WF-1000XM3"
-            yhDevice.modelColor = 1
-            realm.add(yhDevice)
+        let yhDevice = FixtureYhDevice()
+        yhDevice.deviceId = "YH-TEST-1"
+        yhDevice.deviceName = "WF-1000XM3"
+        yhDevice.modelColor = 1
+        realm.add(yhDevice)
 
-            let useTime = FixtureYhUseTime()
-            useTime.startTime = 1_700_000_000_000
-            useTime.endTime = 1_700_000_060_000
-            useTime.accumulatedTime = 60_000
-            useTime.deviceInformation = yhDevice
-            realm.add(useTime)
+        let useTime = FixtureYhUseTime()
+        useTime.startTime = 1_700_000_000_000
+        useTime.endTime = 1_700_000_060_000
+        useTime.accumulatedTime = 60_000
+        useTime.deviceInformation = yhDevice
+        realm.add(useTime)
 
-            let usageDay = FixtureUsageDay()
-            usageDay.year = 2025
-            usageDay.dayOfYear = 32
-            usageDay.deviceInformation = yhDevice
-            realm.add(usageDay)
-        }
-        try realm.writeCopy(toFile: copyURL)
+        let usageDay = FixtureUsageDay()
+        usageDay.year = 2025
+        usageDay.dayOfYear = 32
+        usageDay.deviceInformation = yhDevice
+        realm.add(usageDay)
+        try realm.commitWriteTransaction()
+        try realm.writeCopy(to: copyURL, encryptionKey: nil)
         let data = try Data(contentsOf: copyURL)
 
         let importer = CloudRealmImporter()
