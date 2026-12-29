@@ -231,9 +231,11 @@ jobs:
           SIMCTL_CHILD_SOUND_ARCHIVE_TEST_TOUR=1 \
             xcrun simctl launch "$SIM_UDID" com.dkx8x4m5sb.soundarchive
 
-          # 巡览五个标签页，每页间隔 2.5s（见 AutomationHooks）。
+          # 巡览五个标签页，每页间隔 4s（见 RootView 的 runAutomationIfNeeded）。
+          # 截图间隔 3s、共 8 张，覆盖 5 个标签页的全部停留期。
+          sleep 2
           for i in 1 2 3 4 5 6 7 8; do
-            sleep 2
+            sleep 3
             xcrun simctl io "$SIM_UDID" screenshot "artifacts/shot-0$i.png"
           done
 

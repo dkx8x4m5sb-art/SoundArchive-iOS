@@ -361,12 +361,13 @@ struct RootView: View {
     /// 仅在设置了自动化环境变量时执行：可选自动导入，再依次切换标签页供录屏使用。
     @MainActor
     private func runAutomationIfNeeded() async {
-        if let message = await AutomationHooks.autoImport(into: context) {
+        if let message = await AutomationHooks.autoImport(into: context), !AutomationHooks.tourEnabled {
+            // 巡览模式不弹窗：弹窗会盖住界面并遮挡标签栏，导致巡览截图全被遮住。
             alertMessage = message
         }
         guard AutomationHooks.tourEnabled else { return }
         for tab in 0...4 {
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
             selectedTab = tab
         }
     }
