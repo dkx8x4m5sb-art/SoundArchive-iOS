@@ -152,11 +152,11 @@ final class CloudBackupTests: XCTestCase {
         useTime.deviceInformation = yhDevice
         realm.add(useTime)
 
-        let usageDay = FixtureUsageDay()
-        usageDay.year = 2025
-        usageDay.dayOfYear = 32
-        usageDay.deviceInformation = yhDevice
-        realm.add(usageDay)
+        let usageDayFixture = FixtureUsageDay()
+        usageDayFixture.year = 2025
+        usageDayFixture.dayOfYear = 32
+        usageDayFixture.deviceInformation = yhDevice
+        realm.add(usageDayFixture)
         try realm.commitWriteTransaction()
         try realm.writeCopy(to: copyURL, encryptionKey: nil)
         let data = try Data(contentsOf: copyURL)
