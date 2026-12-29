@@ -2,7 +2,7 @@ name: SoundArchive
 options:
   bundleIdPrefix: com.dkx8x4m5sb
   deploymentTarget:
-    iOS: "27.0"
+    iOS: "17.0"
   createIntermediateGroups: true
 packages:
   ZIPFoundation:
@@ -21,7 +21,9 @@ targets:
         PRODUCT_NAME: SoundArchive
         SWIFT_VERSION: "6.0"
         TARGETED_DEVICE_FAMILY: "1,2"
-        IPHONEOS_DEPLOYMENT_TARGET: "27.0"
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        MARKETING_VERSION: "0.3.0"
+        CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Sound Archive
         INFOPLIST_KEY_UIFileSharingEnabled: YES
@@ -47,7 +49,9 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.dkx8x4m5sb.soundarchive.tests
         SWIFT_VERSION: "6.0"
-        IPHONEOS_DEPLOYMENT_TARGET: "27.0"
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        MARKETING_VERSION: "0.3.0"
+        CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGN_STYLE: Automatic
     dependencies:

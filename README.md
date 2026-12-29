@@ -13,7 +13,7 @@
 - 导出：将已解析记录、设备档案、导入历史和原始行 JSON 负载导出为 JSON 文件；尚未解析的 Realm 原文件不包含在导出中。
 - ZIP 解压增加路径遍历检查；SQLite 以只读方式打开。
 - 保留中国区 Sony 云端接口探测页；凭据仅在当前页面内存中使用，测试结束后清空。
-- GitHub Actions 使用 `macos-26` runner 构建未签名 IPA（部署目标仍为 iOS 27.0）。
+- GitHub Actions 使用 `macos-26` runner 构建未签名 IPA（部署目标为 iOS 17.0）。
 
 ## 数据导入范围
 
@@ -73,7 +73,7 @@ SQLite 中的可读取表行会保留为 JSON 负载。已映射的字段包括�
 
 ## 构建
 
-要求 Xcode 27、iOS 27 SDK、XcodeGen。
+要求 Xcode 15 及以上（iOS 17 SDK）、XcodeGen。
 
 ```bash
 brew install xcodegen

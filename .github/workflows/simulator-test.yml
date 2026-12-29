@@ -32,9 +32,8 @@ jobs:
       - name: Pick highest available iOS runtime
         run: |
           set -euo pipefail
-          # project.yml 声明 deploymentTarget iOS 27.0，但 runner 的 Xcode 26.6
-          # 最高只提供 iOS 26.5 SDK。此时没有任何模拟器满足部署目标，
-          # xcodebuild 会报 "Unable to find a destination matching"。
+          # project.yml 的部署目标为 iOS 17.0，低于 runner 上任意可用 iOS 运行时，
+          # 无需改写部署目标即可匹配到模拟器。
           INFO=$(xcrun simctl list runtimes --json | python3 -c "
           import json,sys
           data=json.load(sys.stdin)
@@ -57,18 +56,6 @@ jobs:
           echo "选用 iOS 运行时版本：$RT_VERSION ($RT_ID)"
           echo "RT_VERSION=$RT_VERSION" >> "$GITHUB_ENV"
           echo "RT_ID=$RT_ID" >> "$GITHUB_ENV"
-
-          # 必须在 xcodegen generate 之前改写 project.yml：destination 解析依据
-          # 的是工程内的部署目标，仅在 xcodebuild 命令行传
-          # IPHONEOS_DEPLOYMENT_TARGET 无法影响这一步。
-          # 改动只存在于本次 CI 运行，不提交回仓库。
-          sed -i.bak \
-            -e "s|iOS: \"27.0\"|iOS: \"${RT_VERSION}\"|" \
-            -e "s|IPHONEOS_DEPLOYMENT_TARGET: \"27.0\"|IPHONEOS_DEPLOYMENT_TARGET: \"${RT_VERSION}\"|" \
-            project.yml
-          rm -f project.yml.bak
-          echo "--- 改写后的部署目标 ---"
-          grep -nE "iOS:|IPHONEOS_DEPLOYMENT_TARGET" project.yml
 
       - name: Generate project
         run: xcodegen generate
