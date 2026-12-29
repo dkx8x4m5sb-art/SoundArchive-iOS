@@ -365,6 +365,10 @@ struct RootView: View {
             // 巡览模式不弹窗：弹窗会盖住界面并遮挡标签栏，导致巡览截图全被遮住。
             alertMessage = message
         }
+        if let tab = AutomationHooks.initialTab {
+            selectedTab = tab
+            return
+        }
         guard AutomationHooks.tourEnabled else { return }
         for tab in 0...4 {
             try? await Task.sleep(nanoseconds: 4_000_000_000)

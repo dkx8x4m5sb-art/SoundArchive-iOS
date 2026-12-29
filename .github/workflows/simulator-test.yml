@@ -212,22 +212,33 @@ jobs:
           REC_PID=$!
           sleep 3
 
-          # 启动应用：自动导入合成 ZIP、写出结果 JSON、并巡览五个标签页。
+          # 启动应用：自动导入合成 ZIP 并写出结果 JSON。
           SIMCTL_CHILD_SOUND_ARCHIVE_TEST_ZIP="$CONTAINER/synthetic-backup.zip" \
           SIMCTL_CHILD_SOUND_ARCHIVE_TEST_RESULT="$CONTAINER/import-result.json" \
+            xcrun simctl launch "$SIM_UDID" com.dkx8x4m5sb.soundarchive
+          sleep 4
+          xcrun simctl terminate "$SIM_UDID" com.dkx8x4m5sb.soundarchive || true
+          sleep 2
+
+          # 巡览录屏：依次切换五个标签页。
           SIMCTL_CHILD_SOUND_ARCHIVE_TEST_TOUR=1 \
             xcrun simctl launch "$SIM_UDID" com.dkx8x4m5sb.soundarchive
-
-          # 巡览五个标签页，每页间隔 4s（见 RootView 的 runAutomationIfNeeded）。
-          # 截图间隔 3s、共 8 张，覆盖 5 个标签页的全部停留期。
+          sleep 24
+          xcrun simctl terminate "$SIM_UDID" com.dkx8x4m5sb.soundarchive || true
           sleep 2
-          for i in 1 2 3 4 5 6 7 8; do
+
+          # 逐页截图：每页单独启动，避免与切换时序错位漏拍。
+          for tab in 0 1 2 3 4; do
+            n=$((tab + 1))
+            SIMCTL_CHILD_SOUND_ARCHIVE_TEST_TAB="$tab" \
+              xcrun simctl launch "$SIM_UDID" com.dkx8x4m5sb.soundarchive
             sleep 3
-            xcrun simctl io "$SIM_UDID" screenshot "artifacts/shot-0$i.png"
+            xcrun simctl io "$SIM_UDID" screenshot "artifacts/shot-0$n.png"
+            xcrun simctl terminate "$SIM_UDID" com.dkx8x4m5sb.soundarchive || true
+            sleep 1
           done
 
-          # 给巡览留足时间后收尾录屏。
-          sleep 6
+          # 收尾录屏。
           kill -INT "$REC_PID" || true
           wait "$REC_PID" || true
           sleep 2

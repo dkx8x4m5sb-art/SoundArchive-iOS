@@ -7,6 +7,7 @@ import SwiftData
 /// 仅在设置了对应环境变量时生效，正常使用时不会触发任何行为：
 /// - `SOUND_ARCHIVE_TEST_ZIP`：启动后自动导入该路径的 ZIP。
 /// - `SOUND_ARCHIVE_TEST_TOUR`：启动后依次切换五个标签页，便于录屏覆盖全部界面。
+/// - `SOUND_ARCHIVE_TEST_TAB`：启动后直接切到指定标签页（0 起），用于逐页截图。
 /// - `SOUND_ARCHIVE_TEST_RESULT`：把导入结果以 JSON 写入该路径，供 CI 断言。
 enum AutomationHooks {
     static var zipPath: String? {
@@ -16,6 +17,12 @@ enum AutomationHooks {
     static var tourEnabled: Bool {
         let value = environmentValue("SOUND_ARCHIVE_TEST_TOUR")
         return value == "1" || value?.lowercased() == "true"
+    }
+
+    /// 仅在设置了 `SOUND_ARCHIVE_TEST_TAB` 时生效：启动后直接切到指定标签页（0 起）。
+    static var initialTab: Int? {
+        guard let value = environmentValue("SOUND_ARCHIVE_TEST_TAB") else { return nil }
+        return Int(value)
     }
 
     static var resultPath: String? {
