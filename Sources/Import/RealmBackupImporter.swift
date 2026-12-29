@@ -130,7 +130,7 @@ final class CloudRealmImporter {
         return String(describing: value)
     }
 
-    static func snakeCase(_ name: String) -> String {
+    nonisolated static func snakeCase(_ name: String) -> String {
         var result = ""
         for character in name {
             if character.isUppercase {
