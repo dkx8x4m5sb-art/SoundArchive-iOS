@@ -23,6 +23,18 @@ jobs:
       - name: Generate project
         run: xcodegen generate
 
+      - name: Inject SonyAuthClientID from repository secret
+        env:
+          SONY_AUTH_CLIENT_ID: ${{ secrets.SONY_AUTH_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -n "${SONY_AUTH_CLIENT_ID:-}" ]; then
+            /usr/libexec/PlistBuddy -c "Set :SonyAuthClientID ${SONY_AUTH_CLIENT_ID}" Info.plist
+            echo "已从 Secret 注入 SonyAuthClientID"
+          else
+            echo "未配置 SONY_AUTH_CLIENT_ID Secret，保留占位符（App 内可临时粘贴 client_id）"
+          fi
+
       - name: Build unsigned app
         run: |
           set -euo pipefail

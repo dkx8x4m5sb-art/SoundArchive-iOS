@@ -13,7 +13,7 @@
 - 导出：将已解析记录、设备档案、导入历史和原始行 JSON 负载导出为 JSON 文件；尚未解析的 Realm 原文件不包含在导出中。
 - ZIP 解压增加路径遍历检查；SQLite 以只读方式打开。
 - 保留中国区 Sony 云端接口探测页；凭据仅在当前页面内存中使用，测试结束后清空。
-- 探测页新增「登录 Sony 账号（手机号 / 验证码）」：内嵌官方登录页走 OAuth2 授权码 + PKCE，登录成功后自动填入 Access Token（仅内存，不落盘）。需要在 `project.yml` 的 `info.properties.SonyAuthClientID` 填入 Sound Connect 的 OAuth `client_id`，或直接在登录面板中粘贴一次（仅当前会话内存）；未配置时不会发起授权。
+- 探测页新增「登录 Sony 账号（手机号 / 验证码）」：内嵌官方登录页走 OAuth2 授权码 + PKCE，登录成功后自动填入 Access Token（仅内存，不落盘）。需要在 `project.yml` 的 `info.properties.SonyAuthClientID` 填入 Sound Connect 的 OAuth `client_id`，或直接在登录面板中粘贴一次（仅当前会话内存）；GitHub Actions 构建时从仓库 Secret `SONY_AUTH_CLIENT_ID` 读取并注入真实值，公开源码中只保留占位符。
 - GitHub Actions 使用 `macos-26` runner 构建未签名 IPA（部署目标为 iOS 26.0）。
 
 ## 数据导入范围
@@ -67,7 +67,7 @@ SQLite 中的可读取表行会保留为 JSON 负载。已映射的字段包括�
 2. 其余接口当前只发 GET；客户端没有备份上传、恢复、覆盖或删除代码。
 3. Access Token 与 `x-anon-share` 只在测试期间存在于页面内存中，不写入 SwiftData、不写入日志，测试结束后页面清空输入。Access Token 可通过「登录 Sony 账号」自动获取，也可手动填入。
 4. HAR 中观察到的 `hc.sens.bda.ndmdhs.com/token` 是 POST 刷新令牌请求，本项目不调用它；登录流程调用的是 Seeds 授权服务器（`v1.api-auth.seeds.sony.com.cn`）的标准 OAuth 端点 `/user/authorize` 与 `/token`，使用用户本人在内嵌官方登录页主动输入的手机号 + 验证码，不采集或保存账号密码。`headphonesconnect://signin` 回调由 App 内 WebView 拦截，不经过系统或其他 App。
-5. 登录流程依赖 Sound Connect 真实的 OAuth `client_id`（该值未公开，需自行从 Sound Connect 的授权请求或抓包中获取），在 `project.yml` 的 `info.properties.SonyAuthClientID` 填写后重新生成项目，或在登录面板中临时粘贴一次；仓库默认只保留占位符。若授权服务器校验回调地址与 `client_id` 的绑定关系，`headphonesconnect://signin` 可能被拒绝，需要以实际返回的错误为准。
+5. 登录流程依赖 Sound Connect 真实的 OAuth `client_id`（该值未公开，需自行从 Sound Connect 的授权请求或抓包中获取），在 `project.yml` 的 `info.properties.SonyAuthClientID` 填写后重新生成项目，或在登录面板中临时粘贴一次；仓库默认只保留占位符，GitHub Actions 构建时通过仓库 Secret `SONY_AUTH_CLIENT_ID` 注入（该值取自用户本人 Sound Connect 刷新请求中的 `client_id`）。若授权服务器校验回调地址与 `client_id` 的绑定关系，`headphonesconnect://signin` 可能被拒绝，需要以实际返回的错误为准。
 6. 元数据读取成功不等于已下载备份文件。HAR 尚未证明 Realm 备份文件本体的下载流程已完整掌握。
 7. HAR 中 `/media_data/yh_visualization_backup_file/meta_data` 返回 404，因此没有作为有效接口接入。
 
