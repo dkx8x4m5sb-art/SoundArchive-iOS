@@ -1,6 +1,7 @@
 import XCTest
 import SwiftData
 import Realm
+import Realm.Dynamic
 @testable import SoundArchive
 
 // MARK: - 合成 Realm 测试模型（类名与字段名与 Sound Connect 云端备份一致，数值均为虚构）
@@ -8,50 +9,45 @@ import Realm
 // 否则同一进程会同时加载两个包含 RLM* 类的动态库并导致运行时崩溃。
 
 @objc(class_NSlDevice)
-@objcMembers
 final class FixtureSlDevice: RLMObject {
-    dynamic var uniqueId: String = ""
-    dynamic var name: String = ""
-    dynamic var color: Int = 0
+    @objc dynamic var uniqueId: String = ""
+    @objc dynamic var name: String = ""
+    @objc dynamic var color: Int = 0
 }
 
 @objc(class_NSlLogDataTwsL)
-@objcMembers
 final class FixtureSlLog: RLMObject {
-    dynamic var nSlDevice: FixtureSlDevice?
-    dynamic var timeStamp: Int64 = 0
-    dynamic var rtcResetCounter: Int = 0
-    dynamic var accumulatedViewTime: Int = 0
-    dynamic var accumulatedSoundPressure: Int = 0
-    dynamic var correctedTimeStamp: Int64 = 0
-    dynamic var ambientTime: Int = 0
+    @objc dynamic var nSlDevice: FixtureSlDevice?
+    @objc dynamic var timeStamp: Int64 = 0
+    @objc dynamic var rtcResetCounter: Int = 0
+    @objc dynamic var accumulatedViewTime: Int = 0
+    @objc dynamic var accumulatedSoundPressure: Int = 0
+    @objc dynamic var correctedTimeStamp: Int64 = 0
+    @objc dynamic var ambientTime: Int = 0
 }
 
 @objc(class_YhDevice)
-@objcMembers
 final class FixtureYhDevice: RLMObject {
-    dynamic var deviceId: String = ""
-    dynamic var deviceName: String = ""
-    dynamic var modelColor: Int = 0
+    @objc dynamic var deviceId: String = ""
+    @objc dynamic var deviceName: String = ""
+    @objc dynamic var modelColor: Int = 0
 }
 
 @objc(class_YhUseTime)
-@objcMembers
 final class FixtureYhUseTime: RLMObject {
-    dynamic var startTime: Int64 = 0
-    dynamic var endTime: Int64 = 0
-    dynamic var accumulatedTime: Int64 = 0
-    dynamic var deviceInformation: FixtureYhDevice?
+    @objc dynamic var startTime: Int64 = 0
+    @objc dynamic var endTime: Int64 = 0
+    @objc dynamic var accumulatedTime: Int64 = 0
+    @objc dynamic var deviceInformation: FixtureYhDevice?
 }
 
 @objc(class_YhHeadphonesUsageDay)
-@objcMembers
 final class FixtureUsageDay: RLMObject {
-    dynamic var year: Int = 0
-    dynamic var month: Int = 0
-    dynamic var day: Int = 0
-    dynamic var dayOfYear: Int = 0
-    dynamic var deviceInformation: FixtureYhDevice?
+    @objc dynamic var year: Int = 0
+    @objc dynamic var month: Int = 0
+    @objc dynamic var day: Int = 0
+    @objc dynamic var dayOfYear: Int = 0
+    @objc dynamic var deviceInformation: FixtureYhDevice?
 }
 
 // MARK: - 测试
@@ -125,39 +121,38 @@ final class CloudBackupTests: XCTestCase {
         let realm = try RLMRealm(configuration: configuration)
         realm.beginWriteTransaction()
         let slDevice = FixtureSlDevice()
-        slDevice.uniqueId = "SL-TEST-1"
-        slDevice.name = "WH-1000XM5"
-        slDevice.color = 2
         realm.add(slDevice)
+        setValues(slDevice, ["uniqueId": "SL-TEST-1", "name": "WH-1000XM5", "color": 2])
 
         let log = FixtureSlLog()
-        log.nSlDevice = slDevice
-        log.timeStamp = 1_700_000_100_000
-        log.correctedTimeStamp = 1_700_000_100_000
-        log.accumulatedSoundPressure = 12345
-        log.accumulatedViewTime = 6789
-        log.rtcResetCounter = 1
         realm.add(log)
+        setValues(log, ["nSlDevice": slDevice, "timeStamp": 1_700_000_100_000,
+                        "correctedTimeStamp": 1_700_000_100_000,
+                        "accumulatedSoundPressure": 12345, "accumulatedViewTime": 6789,
+                        "rtcResetCounter": 1])
 
         let yhDevice = FixtureYhDevice()
-        yhDevice.deviceId = "YH-TEST-1"
-        yhDevice.deviceName = "WF-1000XM3"
-        yhDevice.modelColor = 1
         realm.add(yhDevice)
+        setValues(yhDevice, ["deviceId": "YH-TEST-1", "deviceName": "WF-1000XM3", "modelColor": 1])
 
         let useTime = FixtureYhUseTime()
-        useTime.startTime = 1_700_000_000_000
-        useTime.endTime = 1_700_000_060_000
-        useTime.accumulatedTime = 60_000
-        useTime.deviceInformation = yhDevice
         realm.add(useTime)
+        setValues(useTime, ["startTime": 1_700_000_000_000, "endTime": 1_700_000_060_000,
+                            "accumulatedTime": 60_000, "deviceInformation": yhDevice])
 
         let usageDayFixture = FixtureUsageDay()
-        usageDayFixture.year = 2025
-        usageDayFixture.dayOfYear = 32
-        usageDayFixture.deviceInformation = yhDevice
         realm.add(usageDayFixture)
+        setValues(usageDayFixture, ["year": 2025, "dayOfYear": 32, "deviceInformation": yhDevice])
         try realm.commitWriteTransaction()
+        for schema in realm.schema.objectSchema {
+            let props = schema.properties.map { "\($0.name):\($0.type.rawValue)" }.joined(separator: ",")
+            print("DBG|schema|\(schema.className)|\(props)")
+        }
+        let deviceObjects = realm.allObjects("class_YhDevice")
+        if deviceObjects.count > 0 {
+            let firstDevice = deviceObjects[0]
+            print("DBG|readback|deviceId=\(String(describing: RLMObjectBaseObjectForKeyedSubscript(firstDevice, "deviceId")))|deviceName=\(String(describing: RLMObjectBaseObjectForKeyedSubscript(firstDevice, "deviceName")))")
+        }
         try realm.writeCopy(to: copyURL, encryptionKey: nil)
         let data = try Data(contentsOf: copyURL)
 
@@ -212,5 +207,11 @@ final class CloudBackupTests: XCTestCase {
         XCTAssertEqual(second.duplicates, 6)
         XCTAssertEqual(second.devices, 0)
         XCTAssertEqual(try context.fetch(FetchDescriptor<ArchiveRecord>()).count, 6)
+    }
+
+    private func setValues(_ object: RLMObjectBase, _ values: [String: Any]) {
+        for (key, value) in values {
+            RLMObjectBaseSetObjectForKeyedSubscript(object, key, value)
+        }
     }
 }
