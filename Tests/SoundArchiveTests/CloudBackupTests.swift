@@ -8,16 +8,14 @@ import Realm.Dynamic
 // 注意：测试目标与 App 一样只链接 Realm（ObjC 动态库），不使用 RealmSwift 产品，
 // 否则同一进程会同时加载两个包含 RLM* 类的动态库并导致运行时崩溃。
 
-@objc(class_NSlDevice)
-final class FixtureSlDevice: RLMObject {
+final class class_NSlDevice: RLMObject {
     @objc dynamic var uniqueId: String = ""
     @objc dynamic var name: String = ""
     @objc dynamic var color: Int = 0
 }
 
-@objc(class_NSlLogDataTwsL)
-final class FixtureSlLog: RLMObject {
-    @objc dynamic var nSlDevice: FixtureSlDevice?
+final class class_NSlLogDataTwsL: RLMObject {
+    @objc dynamic var nSlDevice: class_NSlDevice?
     @objc dynamic var timeStamp: Int64 = 0
     @objc dynamic var rtcResetCounter: Int = 0
     @objc dynamic var accumulatedViewTime: Int = 0
@@ -26,28 +24,25 @@ final class FixtureSlLog: RLMObject {
     @objc dynamic var ambientTime: Int = 0
 }
 
-@objc(class_YhDevice)
-final class FixtureYhDevice: RLMObject {
+final class class_YhDevice: RLMObject {
     @objc dynamic var deviceId: String = ""
     @objc dynamic var deviceName: String = ""
     @objc dynamic var modelColor: Int = 0
 }
 
-@objc(class_YhUseTime)
-final class FixtureYhUseTime: RLMObject {
+final class class_YhUseTime: RLMObject {
     @objc dynamic var startTime: Int64 = 0
     @objc dynamic var endTime: Int64 = 0
     @objc dynamic var accumulatedTime: Int64 = 0
-    @objc dynamic var deviceInformation: FixtureYhDevice?
+    @objc dynamic var deviceInformation: class_YhDevice?
 }
 
-@objc(class_YhHeadphonesUsageDay)
-final class FixtureUsageDay: RLMObject {
+final class class_YhHeadphonesUsageDay: RLMObject {
     @objc dynamic var year: Int = 0
     @objc dynamic var month: Int = 0
     @objc dynamic var day: Int = 0
     @objc dynamic var dayOfYear: Int = 0
-    @objc dynamic var deviceInformation: FixtureYhDevice?
+    @objc dynamic var deviceInformation: class_YhDevice?
 }
 
 // MARK: - 测试
@@ -115,32 +110,32 @@ final class CloudBackupTests: XCTestCase {
         configuration.fileURL = fixtureURL
         configuration.schemaVersion = 0
         configuration.objectClasses = [
-            FixtureSlDevice.self, FixtureSlLog.self,
-            FixtureYhDevice.self, FixtureYhUseTime.self, FixtureUsageDay.self
+            class_NSlDevice.self, class_NSlLogDataTwsL.self,
+            class_YhDevice.self, class_YhUseTime.self, class_YhHeadphonesUsageDay.self
         ]
         let realm = try RLMRealm(configuration: configuration)
         realm.beginWriteTransaction()
-        let slDevice = FixtureSlDevice()
+        let slDevice = class_NSlDevice()
         realm.add(slDevice)
         setValues(slDevice, ["uniqueId": "SL-TEST-1", "name": "WH-1000XM5", "color": 2])
 
-        let log = FixtureSlLog()
+        let log = class_NSlLogDataTwsL()
         realm.add(log)
         setValues(log, ["nSlDevice": slDevice, "timeStamp": 1_700_000_100_000,
                         "correctedTimeStamp": 1_700_000_100_000,
                         "accumulatedSoundPressure": 12345, "accumulatedViewTime": 6789,
                         "rtcResetCounter": 1])
 
-        let yhDevice = FixtureYhDevice()
+        let yhDevice = class_YhDevice()
         realm.add(yhDevice)
         setValues(yhDevice, ["deviceId": "YH-TEST-1", "deviceName": "WF-1000XM3", "modelColor": 1])
 
-        let useTime = FixtureYhUseTime()
+        let useTime = class_YhUseTime()
         realm.add(useTime)
         setValues(useTime, ["startTime": 1_700_000_000_000, "endTime": 1_700_000_060_000,
                             "accumulatedTime": 60_000, "deviceInformation": yhDevice])
 
-        let usageDayFixture = FixtureUsageDay()
+        let usageDayFixture = class_YhHeadphonesUsageDay()
         realm.add(usageDayFixture)
         setValues(usageDayFixture, ["year": 2025, "dayOfYear": 32, "deviceInformation": yhDevice])
         try realm.commitWriteTransaction()
