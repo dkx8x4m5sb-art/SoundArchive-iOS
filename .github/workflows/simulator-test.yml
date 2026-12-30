@@ -143,7 +143,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             test-without-building 2>&1 | tee artifacts/unit-test.log
           # xcodebuild 通过管道后退出码会被 tee 覆盖，这里显式校验结果。
-          grep -q "TEST SUCCEEDED" artifacts/unit-test.log
+          grep -qE "TEST (EXECUTE )?SUCCEEDED" artifacts/unit-test.log
 
       - name: Build app for simulator
         run: |

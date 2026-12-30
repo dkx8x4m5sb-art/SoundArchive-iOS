@@ -139,15 +139,6 @@ final class CloudBackupTests: XCTestCase {
         realm.add(usageDayFixture)
         setValues(usageDayFixture, ["year": 2025, "dayOfYear": 32, "deviceInformation": yhDevice])
         try realm.commitWriteTransaction()
-        for schema in realm.schema.objectSchema {
-            let props = schema.properties.map { "\($0.name):\($0.type.rawValue)" }.joined(separator: ",")
-            print("DBG|schema|\(schema.className)|\(props)")
-        }
-        let deviceObjects = realm.allObjects("class_YhDevice")
-        if deviceObjects.count > 0 {
-            let firstDevice = deviceObjects[0]
-            print("DBG|readback|deviceId=\(String(describing: RLMObjectBaseObjectForKeyedSubscript(firstDevice, "deviceId")))|deviceName=\(String(describing: RLMObjectBaseObjectForKeyedSubscript(firstDevice, "deviceName")))")
-        }
         try realm.writeCopy(to: copyURL, encryptionKey: nil)
         let data = try Data(contentsOf: copyURL)
 
@@ -163,10 +154,6 @@ final class CloudBackupTests: XCTestCase {
 
         let records = try context.fetch(FetchDescriptor<ArchiveRecord>())
         XCTAssertEqual(records.count, 6)
-        print("DBG|report|inserted=\(first.inserted) dup=\(first.duplicates) dev=\(first.devices) tables=\(first.tables) warn=\(first.warnings)")
-        for record in records {
-            print("DBG|record|\(record.category)|\(record.metric)|\(record.deviceID)|\(record.deviceName)|\(record.payloadJSON)")
-        }
 
         let duration = try XCTUnwrap(records.first { $0.metric == "duration" })
         XCTAssertEqual(duration.value, 1.0, accuracy: 0.001)
