@@ -173,6 +173,10 @@ final class CloudBackupTests: XCTestCase {
 
         let records = try context.fetch(FetchDescriptor<ArchiveRecord>())
         XCTAssertEqual(records.count, 6)
+        print("DBG|report|inserted=\(first.inserted) dup=\(first.duplicates) dev=\(first.devices) tables=\(first.tables) warn=\(first.warnings)")
+        for record in records {
+            print("DBG|record|\(record.category)|\(record.metric)|\(record.deviceID)|\(record.deviceName)|\(record.payloadJSON)")
+        }
 
         let duration = try XCTUnwrap(records.first { $0.metric == "duration" })
         XCTAssertEqual(duration.value, 1.0, accuracy: 0.001)
