@@ -89,18 +89,24 @@ struct SonyCloudBackupClient: Sendable {
         let url = try await fetchDownloadURL(forKey: key, accessToken: accessToken)
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
-        request.timeoutInterval = 60
+        request.timeoutInterval = 180
         request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
-        let (data, response) = try await session.data(for: request)
+        // Use a file download task rather than buffering the entire response in data(for:).
+        let (location, response) = try await session.download(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw SonyCloudBackupError.invalidResponse("/media_data/\(key)/data")
         }
         guard (200..<300).contains(http.statusCode) else {
             throw SonyCloudBackupError.httpStatus(http.statusCode, "备份文件下载")
         }
-        guard !data.isEmpty else { throw SonyCloudBackupError.emptyDownload }
-        guard data.count <= Self.maxDownloadBytes else { throw SonyCloudBackupError.tooLarge(data.count) }
-        return data
+        defer { try? FileManager.default.removeItem(at: location) }
+        let attributes = try FileManager.default.attributesOfItem(atPath: location.path)
+        let byteCount = (attributes[.size] as? NSNumber)?.intValue ?? 0
+        guard byteCount > 0 else { throw SonyCloudBackupError.emptyDownload }
+        guard byteCount <= Self.maxDownloadBytes else {
+            throw SonyCloudBackupError.tooLarge(byteCount)
+        }
+        return try Data(contentsOf: location, options: .mappedIfSafe)
     }
 
     // MARK: - 解析（拆出为静态方法便于单元测试）

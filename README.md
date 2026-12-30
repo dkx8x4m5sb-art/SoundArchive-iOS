@@ -70,6 +70,7 @@ SQLite 中的可读取表行会保留为 JSON 负载。已映射的字段包括�
 4. HAR 中观察到的 `hc.sens.bda.ndmdhs.com/token` 是 POST 刷新令牌请求，本项目不调用它；登录流程调用的是 Seeds 授权服务器（`v1.api-auth.seeds.sony.com.cn`）的标准 OAuth 端点 `/user/authorize` 与 `/token`，使用用户本人在内嵌官方登录页主动输入的手机号 + 验证码，不采集或保存账号密码。`headphonesconnect://signin` 回调由 App 内 WebView 拦截，不经过系统或其他 App。
 5. 登录流程依赖 Sound Connect 真实的 OAuth `client_id`（该值未公开，需自行从 Sound Connect 的授权请求或抓包中获取），在 `project.yml` 的 `info.properties.SonyAuthClientID` 填写后重新生成项目，或在登录面板中临时粘贴一次；仓库默认只保留占位符，GitHub Actions 构建时通过仓库 Secret `SONY_AUTH_CLIENT_ID` 注入（该值取自用户本人 Sound Connect 刷新请求中的 `client_id`）。若授权服务器校验回调地址与 `client_id` 的绑定关系，`headphonesconnect://signin` 可能被拒绝，需要以实际返回的错误为准。
 6. 元数据读取成功不等于已下载备份文件；本版本已实测：仅凭登录得到的 Access Token 即可调用 `GET /media_data`、`GET /media_data/{key}/meta_data`、`GET /media_data/{key}/download_url` 并下载备份文件（`/data/property` 设置类接口仍需要 `x-anon-share`，本版本不处理设置类备份）。云端备份为未加密的 Realm 数据库，包含 `class_NSlLogData*`、`class_YhUseTime` 等表；导入时按与本地 SQLite 相同的指标口径换算，去重键包含备份键与表名。
+7. 下载使用文件型下载任务（超时 180 秒），下载完成先校验状态码、大小与空文件再读取，临时文件随即删除；下载到临时目录的 Realm 副本以可写模式打开，仅用于让 Realm 在副本上完成必要的文件格式升级（例如格式版本 23），不会写回云端或 Sound Connect 本地数据库。
 7. HAR 中 `/media_data/yh_visualization_backup_file/meta_data` 返回 404，因此没有作为有效接口接入。`backupfile_brir_*` 三个空间音频参数备份会在列表中出现，但当前版本不解析。
 
 **不要为了测试接口而在 Sound Connect 中执行可能覆盖本地数据的备份或恢复操作。** 云端探测与本地 ZIP 导入是分离流程。

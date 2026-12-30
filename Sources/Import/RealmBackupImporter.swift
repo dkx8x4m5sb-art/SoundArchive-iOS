@@ -47,7 +47,9 @@ final class CloudRealmImporter {
 
         let config = RLMRealmConfiguration()
         config.fileURL = fileURL
-        config.readOnly = true
+        // This is a downloaded copy in a temporary directory, not the cloud original
+        // or the Sound Connect local database. Allow Realm to upgrade this copy if needed.
+        config.readOnly = false
         config.dynamic = true
 
         let realm: RLMRealm
