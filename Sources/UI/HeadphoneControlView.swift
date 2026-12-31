@@ -148,7 +148,7 @@ struct HeadphoneControlView: View {
             }
             Text(info.supportsMDR ? "支持 Sony 控制协议" : "未声明 Sony 控制协议，无法控制")
                 .font(.caption)
-                .foregroundStyle(info.supportsMDR ? .secondary : .orange)
+                .foregroundStyle(info.supportsMDR ? Color.secondary : Color.orange)
             if !info.protocols.isEmpty {
                 Text(info.protocols.joined(separator: "、"))
                     .font(.caption2)
