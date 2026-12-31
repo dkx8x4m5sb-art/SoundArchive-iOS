@@ -151,6 +151,41 @@ struct MDRNoiseState: Equatable {
     var voiceFocus: Bool
 }
 
+/// 均衡器预设（EQEBB，PRESET_EQ）。
+struct MDREqPreset: Identifiable, Equatable, Hashable {
+    let id: UInt8
+    let name: String
+
+    var displayName: String { Self.localizedName(id: id, fallback: name) }
+
+    static func localizedName(id: UInt8, fallback: String) -> String {
+        switch id {
+        case 0x00: return "关闭"
+        case 0x01: return "摇滚"
+        case 0x02: return "流行"
+        case 0x03: return "爵士"
+        case 0x04: return "舞曲"
+        case 0x05: return "EDM"
+        case 0x06: return "嘻哈"
+        case 0x07: return "原声"
+        case 0x10: return "明亮"
+        case 0x11: return "激昂"
+        case 0x12: return "柔和"
+        case 0x13: return "放松"
+        case 0x14: return "人声"
+        case 0x15: return "高音增强"
+        case 0x16: return "低音增强"
+        case 0x17: return "语音"
+        case 0x20: return "游戏"
+        case 0x30: return "重低音"
+        case 0x31: return "清晰"
+        case 0xA0: return "自定义"
+        default:
+            return fallback.isEmpty ? String(format: "预设 0x%02X", id) : fallback
+        }
+    }
+}
+
 struct MDRBatteryState: Equatable {
     enum Charging: UInt8 {
         case notCharging = 0
@@ -189,6 +224,66 @@ enum MDRMessage {
 
     // 降噪 / 通透（InquiredType 0x17）
     static let getNoiseControl: [UInt8] = [0x66, 0x17]
+
+    // 均衡器（EQEBB，InquiredType 0x00 = PRESET_EQ）
+    static let getEqCapability: [UInt8] = [0x50, 0x00]
+    static let getEqStatus: [UInt8] = [0x52, 0x00]
+    static let getEqParam: [UInt8] = [0x56, 0x00]
+
+    /// 选择预设：presetId + 空的 bandSteps 列表（由耳机使用该预设自带的曲线）。
+    static func setEqPreset(_ presetId: UInt8) -> [UInt8] {
+        [0x58, 0x00, presetId, 0x00]
+    }
+
+    /// 解析 EQEBB_RET_CAPABILITY（0x51）：[type, band, step, presetCount, (presetId, nameLen, name)...]。
+    /// type 0x03（PRESET_EQ_AND_ULT_MODE）在 band/step 后多一个 ult 步进字节。
+    static func parseEqCapability(_ payload: [UInt8]) -> (band: Int, step: Int, presets: [MDREqPreset])? {
+        guard payload.count >= 5, payload[0] == 0x51 else { return nil }
+        let type = payload[1]
+        let index: Int
+        switch type {
+        case 0x00, 0x02, 0x04:
+            index = 4
+        case 0x03:
+            index = 5
+        default:
+            return nil
+        }
+        guard index < payload.count else { return nil }
+        let band = Int(payload[2])
+        let step = Int(payload[3])
+        let count = Int(payload[index])
+        var cursor = index + 1
+        var presets: [MDREqPreset] = []
+        for _ in 0..<count {
+            guard cursor < payload.count else { break }
+            let presetID = payload[cursor]
+            cursor += 1
+            guard cursor < payload.count else { break }
+            let length = Int(payload[cursor])
+            cursor += 1
+            guard cursor + length <= payload.count else { break }
+            let name = String(bytes: Array(payload[cursor..<(cursor + length)]), encoding: .utf8) ?? ""
+            cursor += length
+            presets.append(MDREqPreset(id: presetID, name: name))
+        }
+        return (band, step, presets)
+    }
+
+    /// 解析 EQEBB_RET_STATUS（0x53）/ EQEBB_NTFY_STATUS（0x55）：第 3 字节 1 = 可用。
+    static func parseEqStatus(_ payload: [UInt8]) -> Bool? {
+        guard payload.count >= 3, payload[0] == 0x53 || payload[0] == 0x55 else { return nil }
+        return payload[2] == 0x01
+    }
+
+    /// 解析 EQEBB_RET_PARAM（0x57）/ EQEBB_NTFY_PARAM（0x59）：[presetId, bandCount, bandSteps...]。
+    static func parseEqParam(_ payload: [UInt8]) -> (presetId: UInt8, bandSteps: [UInt8])? {
+        guard payload.count >= 4, payload[0] == 0x57 || payload[0] == 0x59 else { return nil }
+        let presetID = payload[2]
+        let count = Int(payload[3])
+        guard payload.count >= 4 + count else { return nil }
+        return (presetID, Array(payload[4..<(4 + count)]))
+    }
 
     static func setNoiseControl(mode: MDRNoiseMode, ambientLevel: Int, voiceFocus: Bool) -> [UInt8] {
         let level = UInt8(max(0, min(20, ambientLevel)))

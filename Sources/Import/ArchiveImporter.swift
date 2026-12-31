@@ -54,17 +54,8 @@ final class ArchiveImporter {
 
         for dbURL in databaseURLs {
             do {
-                let reader = try SQLiteReader(url: dbURL)
-                defer { reader.close() }
-                let filename = dbURL.lastPathComponent
-                for table in reader.tables() {
-                    let safeTable = table.replacingOccurrences(of: "\"", with: "\"\"")
-                    let rows = reader.query("SELECT * FROM \"\(safeTable)\"")
-                    for row in rows {
-                        try ingest(row: row, table: table, filename: filename,
-                                   context: context, report: &report)
-                    }
-                }
+                try ingestSQLite(url: dbURL, label: dbURL.lastPathComponent,
+                                 into: context, report: &report)
             } catch {
                 report.warnings.append("\(dbURL.lastPathComponent)：\(error)")
             }
@@ -81,6 +72,21 @@ final class ArchiveImporter {
                                      warnings: report.warnings))
         try context.save()
         return report
+    }
+
+    /// 解析单个 SQLite 数据库的全部表并写入档案。本地 ZIP 导入与云端 SQLite 备份导入共用。
+    func ingestSQLite(url: URL, label: String, into context: ModelContext,
+                      report: inout ImportReport) throws {
+        let reader = try SQLiteReader(url: url)
+        defer { reader.close() }
+        for table in reader.tables() {
+            let safeTable = table.replacingOccurrences(of: "\"", with: "\"\"")
+            let rows = reader.query("SELECT * FROM \"\(safeTable)\"")
+            for row in rows {
+                try ingest(row: row, table: table, filename: label,
+                           context: context, report: &report)
+            }
+        }
     }
 
     private func ingest(row: [String: Any], table: String, filename: String,

@@ -88,6 +88,12 @@ final class SonyHeadphoneController {
     private(set) var protocolVersion = ""
     private(set) var battery: MDRBatteryState?
     private(set) var noise: MDRNoiseState?
+    /// 均衡器：历史预设、当前预设与是否可用（耳机不支持时保持为空）。
+    private(set) var eqPresets: [MDREqPreset] = []
+    private(set) var eqPresetId: UInt8?
+    private(set) var eqAvailable: Bool?
+    /// 是否已收到任何均衡器回复，用于界面区分“读取中”和“不支持”。
+    private(set) var eqResponded = false
     private(set) var log: [String] = []
 
     /// 是否在回到前台 / 耳机重新可用时自动连接。默认开启，保存在 UserDefaults。
@@ -295,6 +301,10 @@ final class SonyHeadphoneController {
         protocolVersion = ""
         battery = nil
         noise = nil
+        eqPresets = []
+        eqPresetId = nil
+        eqAvailable = nil
+        eqResponded = false
         parser.reset()
         txBuffer.removeAll()
         openedStreams = 0
@@ -344,6 +354,10 @@ final class SonyHeadphoneController {
         protocolVersion = ""
         battery = nil
         noise = nil
+        eqPresets = []
+        eqPresetId = nil
+        eqAvailable = nil
+        eqResponded = false
     }
 
     // MARK: - 前后台与自动重连
@@ -382,6 +396,9 @@ final class SonyHeadphoneController {
         send(MDRMessage.getLeftRightBattery)
         send(MDRMessage.getCradleBattery)
         send(MDRMessage.getNoiseControl)
+        send(MDRMessage.getEqCapability)
+        send(MDRMessage.getEqStatus)
+        send(MDRMessage.getEqParam)
         appendLog("回到前台，刷新耳机状态")
     }
 
@@ -498,6 +515,15 @@ final class SonyHeadphoneController {
         noise = MDRNoiseState(isOn: true, mode: .ambient, ambientLevel: clamped, voiceFocus: current.voiceFocus)
     }
 
+    /// 选择均衡器预设。耳机最终会通过 NTFY 回传预设，界面以回传值为准。
+    func setEqPreset(_ presetId: UInt8) {
+        guard state.isConnected else { return }
+        eqPresetId = presetId
+        appendLog("设置均衡器：\(MDREqPreset.localizedName(id: presetId, fallback: ""))")
+        send(MDRMessage.setEqPreset(presetId))
+        send(MDRMessage.getEqParam)
+    }
+
     func setVoiceFocus(_ enabled: Bool) {
         guard state.isConnected, let current = noise, current.mode == .ambient else { return }
         send(MDRMessage.setNoiseControl(mode: .ambient, ambientLevel: max(current.ambientLevel, 1), voiceFocus: enabled))
@@ -601,6 +627,9 @@ final class SonyHeadphoneController {
             send(MDRMessage.getLeftRightBattery)
             send(MDRMessage.getCradleBattery)
             send(MDRMessage.getNoiseControl)
+            send(MDRMessage.getEqCapability)
+            send(MDRMessage.getEqStatus)
+            send(MDRMessage.getEqParam)
         case 0x05:
             if let info = MDRMessage.parseDeviceInfo(frame.payload) {
                 switch info.type {
@@ -633,6 +662,23 @@ final class SonyHeadphoneController {
             if let parsed = MDRMessage.parseNoiseControl(frame.payload) {
                 noise = parsed
                 appendLog("降噪状态：\(parsed.mode.title) · 环境声 \(parsed.ambientLevel)")
+            }
+        case 0x51:
+            if let capability = MDRMessage.parseEqCapability(frame.payload) {
+                eqResponded = true
+                eqPresets = capability.presets
+                appendLog("均衡器：\(capability.presets.count) 个预设 · \(capability.band) 段")
+            }
+        case 0x53, 0x55:
+            if let available = MDRMessage.parseEqStatus(frame.payload) {
+                eqResponded = true
+                eqAvailable = available
+            }
+        case 0x57, 0x59:
+            if let param = MDRMessage.parseEqParam(frame.payload) {
+                eqResponded = true
+                eqPresetId = param.presetId
+                appendLog("均衡器预设：\(MDREqPreset.localizedName(id: param.presetId, fallback: ""))")
             }
         default:
             break

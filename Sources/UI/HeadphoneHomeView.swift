@@ -1,26 +1,26 @@
 import SwiftUI
 import SwiftData
 
-/// 首页：以当前耳机型号作为主标题，展示连接状态、自动连接、降噪控制与电量；
-/// 耳机下方展示使用数据摘要，点击进入二级页面「使用数据」。
+/// 主界面「我的设备」（参考 Sound Connect 原版）：大标题为当前耳机型号，
+/// 依次展示连接与电量、降噪/环境声、均衡器、连接设置与使用数据摘要。
 struct HeadphoneHomeView: View {
     let onOpenUsage: () -> Void
 
     @State private var controller = SonyHeadphoneController.shared
-    @State private var showDiagnostics = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                connectionCard
+                heroCard
                 if controller.state.isConnected {
-                    NoiseControlCard()
                     BatteryCard()
+                    NoiseControlCard()
+                    EqualizerCard()
                 } else {
                     accessoriesCard
                 }
+                connectionCard
                 HomeUsageCard(onOpenUsage: onOpenUsage)
-                diagnosticsCard
             }
             .padding(.horizontal, 18)
             .padding(.top, 4)
@@ -32,6 +32,7 @@ struct HeadphoneHomeView: View {
         .refreshable {
             controller.refreshAccessories()
             controller.handleForeground()
+            controller.refreshStatus()
         }
         .onAppear {
             controller.refreshAccessories()
@@ -39,61 +40,67 @@ struct HeadphoneHomeView: View {
         }
     }
 
-    // MARK: - 连接状态
+    // MARK: - 顶部设备卡
 
-    private var connectionCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                Image(systemName: controller.state.isConnected ? "headphones.circle.fill" : "headphones.circle")
-                    .font(.system(size: 38))
-                    .foregroundStyle(controller.state.isConnected ? Color.green : Color.secondary)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(connectionTitle).font(.headline)
-                    Text(connectionSubtitle).font(.caption).foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-                Spacer(minLength: 8)
-                if controller.state.isConnected {
-                    Menu {
-                        Button("刷新状态") { controller.refreshStatus() }
-                        Button("断开控制会话", role: .destructive) { controller.disconnect() }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.title2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+    private var heroCard: some View {
+        VStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(Color.accentColor.opacity(controller.state.isConnected ? 0.14 : 0.07))
+                Image(systemName: controller.state.isConnected ? "headphones" : "headphones.circle")
+                    .font(.system(size: 44, weight: .medium))
+                    .foregroundStyle(controller.state.isConnected ? Color.accentColor : Color.secondary)
             }
-            Divider()
-            Toggle(isOn: Binding(get: { controller.autoConnect }, set: { controller.setAutoConnect($0) })) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("自动连接").font(.subheadline.weight(.medium))
-                    Text("回到前台或耳机重新可用时自动重连；在后台尽量保持会话")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+            .frame(width: 96, height: 96)
+
+            VStack(spacing: 4) {
+                Text(controller.displayName)
+                    .font(.title3.bold())
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                Text(statusSubtitle)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
             }
+
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(controller.state.isConnected ? Color.green : Color.secondary.opacity(0.5))
+                    .frame(width: 8, height: 8)
+                Text(connectionTitle)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color.primary.opacity(0.06), in: Capsule())
         }
-        .padding(16)
-        .frostedCard(cornerRadius: 22)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 22)
+        .padding(.horizontal, 16)
+        .frostedCard(cornerRadius: 24)
     }
 
     private var connectionTitle: String {
         switch controller.state {
-        case .connected:
-            return "已连接"
-        case .connecting:
-            return controller.isAutoReconnecting ? "正在自动重连…" : "正在连接…"
-        case .failed:
-            return "连接失败"
-        case .disconnected:
-            return "未连接"
+        case .connected: return "已连接"
+        case .connecting: return controller.isAutoReconnecting ? "正在自动重连…" : "正在连接…"
+        case .failed: return "连接失败"
+        case .disconnected: return "未连接"
         }
     }
 
-    private var connectionSubtitle: String {
+    private var statusSubtitle: String {
         switch controller.state {
         case .connected:
-            return statusSubtitle
+            var parts: [String] = []
+            let model = controller.connectedModelNumber.isEmpty ? controller.modelName : controller.connectedModelNumber
+            if !model.isEmpty, model != controller.displayName { parts.append(model) }
+            if !controller.firmwareVersion.isEmpty { parts.append("固件 \(controller.firmwareVersion)") }
+            if !controller.protocolVersion.isEmpty { parts.append("协议 \(controller.protocolVersion)") }
+            return parts.isEmpty ? "控制会话已打开" : parts.joined(separator: " · ")
         case .connecting:
             if controller.isAutoReconnecting {
                 let reason = controller.lastDisconnectReason
@@ -105,21 +112,12 @@ struct HeadphoneHomeView: View {
             return message
         case .disconnected:
             return controller.autoConnect
-                ? "打开耳机后将自动连接，也可以在下方手动连接"
+                ? "打开耳机后将自动连接，也可以手动连接"
                 : "自动连接已关闭，可在下方手动连接"
         }
     }
 
-    private var statusSubtitle: String {
-        var parts: [String] = []
-        let model = controller.connectedModelNumber.isEmpty ? controller.modelName : controller.connectedModelNumber
-        if !model.isEmpty { parts.append(model) }
-        if !controller.firmwareVersion.isEmpty { parts.append("固件 \(controller.firmwareVersion)") }
-        if !controller.protocolVersion.isEmpty { parts.append("协议 \(controller.protocolVersion)") }
-        return parts.isEmpty ? "控制会话已打开" : parts.joined(separator: " · ")
-    }
-
-    // MARK: - 可用耳机
+    // MARK: - 未连接时的可用耳机
 
     private var accessoriesCard: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -166,58 +164,50 @@ struct HeadphoneHomeView: View {
         .frostedCard(cornerRadius: 22)
     }
 
-    // MARK: - 诊断
+    // MARK: - 连接设置
 
-    private var diagnosticsCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button {
-                withAnimation(.snappy) { showDiagnostics.toggle() }
+    private var connectionCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("连接设置").font(.headline)
+            Toggle(isOn: Binding(get: { controller.autoConnect }, set: { controller.setAutoConnect($0) })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("自动连接").font(.subheadline.weight(.medium))
+                    Text("回到前台或耳机重新可用时自动重连")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if controller.state.isConnected {
+                Divider()
+                HStack(spacing: 12) {
+                    Button {
+                        controller.refreshStatus()
+                    } label: {
+                        Label("刷新状态", systemImage: "arrow.clockwise")
+                    }
+                    Spacer()
+                    Button(role: .destructive) {
+                        controller.disconnect()
+                    } label: {
+                        Label("断开", systemImage: "xmark.circle")
+                    }
+                }
+                .font(.subheadline)
+                .buttonStyle(.plain)
+            }
+            Divider()
+            NavigationLink {
+                HeadphoneDiagnosticsView()
             } label: {
                 HStack {
-                    Text("诊断与连接说明").font(.subheadline.weight(.semibold))
+                    Label("诊断与连接说明", systemImage: "stethoscope")
+                        .font(.subheadline)
                     Spacer()
-                    Image(systemName: showDiagnostics ? "chevron.up" : "chevron.down")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
                 }
             }
             .buttonStyle(.plain)
-
-            if showDiagnostics {
-                Text("iOS 不允许第三方 App 直接使用蓝牙串口，这里与 Sound Connect 一样走 Sony 的 iAP2 协议（\(SonyHeadphoneController.protocolV2)）。同一时间只能有一个 App 占用控制会话，使用前请退出 Sony Sound Connect；耳机需先在系统「设置 → 蓝牙」中连接。")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                ForEach(controller.accessories) { info in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(info.name) · \(info.modelNumber.isEmpty ? "未知型号" : info.modelNumber)")
-                            .font(.caption.weight(.medium))
-                        Text(info.protocols.joined(separator: "、"))
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                Divider()
-                if controller.log.isEmpty {
-                    Text("暂无日志").font(.caption).foregroundStyle(.secondary)
-                } else {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(controller.log.suffix(24).enumerated()), id: \.offset) { _, line in
-                            Text(line)
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                }
-                HStack {
-                    Button("清空日志") { controller.clearLog() }
-                    Spacer()
-                    if controller.state.isConnected {
-                        Button("断开控制会话", role: .destructive) { controller.disconnect() }
-                    }
-                }
-                .font(.footnote)
-            }
         }
         .padding(16)
         .frostedCard(cornerRadius: 22)
@@ -233,7 +223,13 @@ private struct NoiseControlCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("降噪控制").font(.headline)
+            HStack {
+                Text("降噪与环境声").font(.headline)
+                Spacer()
+                if let noise = controller.noise {
+                    Text(noise.mode.title).font(.caption).foregroundStyle(.secondary)
+                }
+            }
             if let noise = controller.noise {
                 Picker("模式", selection: noiseModeBinding) {
                     ForEach(MDRNoiseMode.allCases) { mode in
@@ -296,6 +292,67 @@ private struct NoiseControlCard: View {
     }
 }
 
+// MARK: - 均衡器卡片
+
+private struct EqualizerCard: View {
+    @State private var controller = SonyHeadphoneController.shared
+    @State private var waitedForResponse = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("均衡器").font(.headline)
+                Spacer()
+                if let presetID = controller.eqPresetId {
+                    Text(MDREqPreset.localizedName(id: presetID, fallback: ""))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if controller.eqPresets.isEmpty {
+                if controller.eqResponded || waitedForResponse {
+                    Text("当前耳机没有返回均衡器预设，可能不支持均衡器控制。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("正在读取均衡器…").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(controller.eqPresets) { preset in
+                            let selected = controller.eqPresetId == preset.id
+                            Button {
+                                controller.setEqPreset(preset.id)
+                            } label: {
+                                Text(preset.displayName)
+                                    .font(.subheadline.weight(.medium))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(selected ? Color.accentColor : Color.primary.opacity(0.07), in: Capsule())
+                                    .foregroundStyle(selected ? Color.white : Color.primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                if controller.eqAvailable == false {
+                    Text("耳机当前报告均衡器不可用。").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(16)
+        .frostedCard(cornerRadius: 22)
+        .task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            waitedForResponse = true
+        }
+    }
+}
+
 // MARK: - 电量卡片
 
 private struct BatteryCard: View {
@@ -316,9 +373,8 @@ private struct BatteryCard: View {
                         batteryRow(title: "充电盒", level: caseLevel, charging: .notCharging)
                     }
                 } else {
-                    // 仅单体电量时显示一行；已有左右耳时不重复显示「电量」。
                     if let single = battery.singleLevel {
-                        batteryRow(title: "电量", level: single, charging: battery.singleCharging)
+                        batteryRow(title: "耳机", level: single, charging: battery.singleCharging)
                     }
                     if let caseLevel = battery.caseLevel {
                         batteryRow(title: "充电盒", level: caseLevel, charging: .notCharging)

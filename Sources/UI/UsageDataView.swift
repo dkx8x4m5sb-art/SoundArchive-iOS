@@ -3,7 +3,8 @@ import SwiftData
 import Charts
 import UniformTypeIdentifiers
 
-/// 二级页面「使用数据」：在首页耳机下方进入，集中展示总览、指标、统计、设备与数据中心。
+/// 「探索」页：参考 Sound Connect 原版的聆听统计（不含新闻模块），
+/// 仅展示总览、指标、统计、设备四个分区；数据管理移入「菜单」。
 struct UsageDataView: View {
     @Binding var selectedSection: Int
 
@@ -11,14 +12,9 @@ struct UsageDataView: View {
     @Query(sort: \ArchiveRecord.timestamp, order: .reverse) private var records: [ArchiveRecord]
     @Query(sort: \ImportSession.importedAt, order: .reverse) private var sessions: [ImportSession]
     @Query(sort: \ArchiveDevice.name) private var devices: [ArchiveDevice]
-    @State private var showImporter = false
-    @State private var isImporting = false
-    @State private var alertMessage: String?
-    @State private var showExporter = false
-    @State private var exportDocument = ArchiveExportDocument(data: Data())
     @State private var snapshot: UsageAnalytics.Snapshot?
 
-    private let sectionTitles = ["总览", "指标", "统计", "设备", "数据中心"]
+    private let sectionTitles = ["总览", "指标", "统计", "设备"]
 
     private var validRecords: [ArchiveRecord] { records.filter { $0.timestamp > .distantPast } }
     private var summaries: [UsageAnalytics.DeviceSummary] { snapshot?.summaries ?? [] }
@@ -42,9 +38,7 @@ struct UsageDataView: View {
             .padding(.bottom, 6)
 
             Group {
-                if selectedSection == 4 {
-                    dataCenter
-                } else if snapshot != nil {
+                if snapshot != nil {
                     switch selectedSection {
                     case 0: overview
                     case 1: metricLibrary
@@ -66,36 +60,8 @@ struct UsageDataView: View {
             await loadSnapshot()
         }
         .background(Color(uiColor: .systemGroupedBackground))
-        .navigationTitle("使用数据")
+        .navigationTitle("探索")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { showImporter = true } label: { Image(systemName: "plus") }
-            }
-        }
-        .sheet(isPresented: $showImporter) {
-            // 用 UIDocumentPickerViewController + asCopy 取代 .fileImporter：
-            // 后者不暴露 asCopy，无法让系统先把 iCloud 文件物化并复制进沙盒。
-            DocumentPicker(
-                contentTypes: [.zip, .data],
-                onPick: { url in
-                    showImporter = false
-                    Task { await performImport(url) }
-                },
-                onCancel: { showImporter = false }
-            )
-            .ignoresSafeArea()
-        }
-        .fileExporter(isPresented: $showExporter, document: exportDocument, contentType: .json,
-                      defaultFilename: "SoundArchive-Backup") { result in
-            switch result {
-            case .success(let url): alertMessage = "档案已导出：\(url.lastPathComponent)"
-            case .failure(let error): alertMessage = "导出失败：\(error.localizedDescription)"
-            }
-        }
-        .alert("Sound Archive", isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
-            Button("确定", role: .cancel) { alertMessage = nil }
-        } message: { Text(alertMessage ?? "") }
     }
 
     private var reloadKey: String {
@@ -362,37 +328,6 @@ struct UsageDataView: View {
         }
     }
 
-    // MARK: - 数据中心
-
-    private var dataCenter: some View {
-        List {
-            Section("本地数据") {
-                Button { showImporter = true } label: { Label("导入 Sound Connect ZIP", systemImage: "doc.zipper") }
-                Button { prepareExport() } label: { Label("导出档案数据 JSON", systemImage: "square.and.arrow.up") }
-                Text("导入仅在本机读取 ZIP 中的 SQLite 数据库。JSON 导出包含已解析记录、设备档案、导入历史和原始行负载；未解析的 Realm 原文件不包含在内，不会修改 Sound Connect 数据。")
-                    .font(.caption).foregroundStyle(.secondary)
-                if isImporting { HStack { ProgressView(); Text("正在解析数据…").font(.footnote) } }
-            }
-            Section("中国区 Sony 云端") {
-                NavigationLink { CloudBackupSyncView() } label: { Label("云端备份同步", systemImage: "arrow.triangle.2.circlepath") }
-                Text("仅在你主动进入并点击操作后发起请求。云端备份同步只读下载云端备份并导入本机，不会上传、修改或覆盖云端数据。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section("导入历史") {
-                if sessions.isEmpty { Text("暂无导入历史").foregroundStyle(.secondary) }
-                ForEach(sessions) { session in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(session.sourceName).font(.subheadline.weight(.medium))
-                        Text("新增 \(session.recordCount) · 重复 \(session.duplicateCount)")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Text(ArchiveFormat.dayTime(session.importedAt))
-                            .font(.caption2).foregroundStyle(.tertiary)
-                    }.padding(.vertical, 3)
-                }
-            }
-        }
-    }
-
     // MARK: - 共用组件
 
     private func summaryTile(_ title: String, value: String, symbol: String) -> some View {
@@ -421,51 +356,6 @@ struct UsageDataView: View {
             .frostedCard(cornerRadius: 18)
     }
 
-    private func prepareExport() {
-        let formatter = ISO8601DateFormatter()
-        let recordObjects: [[String: Any]] = validRecords.map { record in
-            ["timestamp": formatter.string(from: record.timestamp), "device_id": record.deviceID,
-             "device_name": record.deviceName, "category": record.category, "metric": record.metric,
-             "value": record.value, "unit": record.unit, "source": record.source,
-             "dedup_key": record.dedupKey, "payload_json": record.payloadJSON]
-        }
-        let deviceObjects: [[String: Any]] = devices.map { device in
-            ["device_id": device.deviceID, "name": device.name, "color_code": device.colorCode,
-             "firmware": device.firmware,
-             "first_seen": device.firstSeen.map { formatter.string(from: $0) } ?? "",
-             "last_seen": device.lastSeen.map { formatter.string(from: $0) } ?? ""]
-        }
-        let sessionObjects: [[String: Any]] = sessions.map { session in
-            ["imported_at": formatter.string(from: session.importedAt), "source_name": session.sourceName,
-             "record_count": session.recordCount, "duplicate_count": session.duplicateCount,
-             "warnings_json": session.warningsJSON]
-        }
-        let root: [String: Any] = ["format": "SoundArchiveBackup", "version": 3,
-                                   "exported_at": formatter.string(from: .now),
-                                   "records": recordObjects, "devices": deviceObjects,
-                                   "import_sessions": sessionObjects]
-        do {
-            exportDocument = ArchiveExportDocument(data: try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]))
-            showExporter = true
-        } catch { alertMessage = "无法生成导出文件：\(error.localizedDescription)" }
-    }
-
-    @MainActor
-    private func performImport(_ url: URL) async {
-        isImporting = true
-        defer { isImporting = false }
-        // 先经协调读取落到自管临时目录，再解析。
-        // 直接读选择器返回的 URL 会在 iCloud 文件未下载、同步中或被驱逐时失败。
-        var staged: URL?
-        do {
-            let local = try PickedFile.materialize(url)
-            staged = local
-            let report = try ArchiveImporter().importZIP(local, into: context)
-            let warningText = report.warnings.isEmpty ? "无" : report.warnings.joined(separator: "\n")
-            alertMessage = "导入完成\n新增：\(report.inserted) 条\n重复：\(report.duplicates) 条\n发现文件：\(report.discoveredFiles.count) 个\n提示：\(warningText)"
-        } catch { alertMessage = "导入失败：\(error.localizedDescription)" }
-        if let staged { try? FileManager.default.removeItem(at: staged) }
-    }
 }
 
 // MARK: - 行组件

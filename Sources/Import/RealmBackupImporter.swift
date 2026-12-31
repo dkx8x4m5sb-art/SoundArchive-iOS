@@ -16,6 +16,8 @@ struct CloudBackupImportReport: Sendable {
 enum CloudBackupImportError: LocalizedError {
     case realmOpenFailed(String)
     case invalidRealm(String)
+    case sqliteFailed(String)
+    case unsupportedFormat
 
     var errorDescription: String? {
         switch self {
@@ -23,6 +25,10 @@ enum CloudBackupImportError: LocalizedError {
             return "无法打开云端备份数据库：\(message)"
         case .invalidRealm(let message):
             return "云端备份内容不是可识别的 Realm 数据库：\(message)"
+        case .sqliteFailed(let message):
+            return "云端 SQLite 备份解析失败：\(message)"
+        case .unsupportedFormat:
+            return "云端备份既不是 SQLite 也不是 Realm 数据库，无法识别。"
         }
     }
 }

@@ -112,7 +112,7 @@ struct CloudBackupSyncView: View {
                         .frame(maxWidth: .infinity)
                     }
                     .disabled(isSyncingAll || coreMedias.isEmpty)
-                    Text("同步会下载「Safe Listening 备份」与「Your Headphones 备份」，解析 Realm 数据库后写入本机档案。已存在的记录自动跳过，重复同步不会重复计数。BRIR 空间音频参数备份目前只列出、不解析。")
+                    Text("同步会下载「Safe Listening 备份」与「Your Headphones 备份」，自动识别 SQLite（新版）或 Realm（旧版）后写入本机档案。已存在的记录自动跳过，重复同步不会重复计数。BRIR 空间音频参数备份目前只列出、不解析。")
                         .font(.caption).foregroundStyle(.secondary)
                     if lastSyncAt > 0 {
                         Text("上次同步：\(ArchiveFormat.dayTime(Date(timeIntervalSince1970: lastSyncAt)))")
@@ -120,6 +120,20 @@ struct CloudBackupSyncView: View {
                     }
                 } header: {
                     Text("同步")
+                }
+            }
+
+            if session.isSignedIn {
+                Section {
+                    NavigationLink {
+                        CloudAlignmentView()
+                    } label: {
+                        Label("云端与本机数据对齐", systemImage: "arrow.triangle.merge")
+                    }
+                    Text("把本机官方数据包里云端缺少的记录合并进云端 SQLite 备份，预览确认后再上传；上传前会自动保存原云端备份。")
+                        .font(.caption).foregroundStyle(.secondary)
+                } header: {
+                    Text("数据对齐")
                 }
             }
 
@@ -237,7 +251,7 @@ struct CloudBackupSyncView: View {
         do {
             let token = try await session.validAccessToken()
             let data = try await client.download(key: media.key, accessToken: token)
-            let report = try CloudRealmImporter().importData(data, mediaKey: media.key, into: context)
+            let report = try CloudBackupImportService().importData(data, mediaKey: media.key, into: context)
             context.insert(ImportSession(sourceName: "云端备份 · \(media.displayName)",
                                          recordCount: report.inserted,
                                          duplicateCount: report.duplicates,

@@ -1,10 +1,10 @@
-# Sound Archive v0.5
+# Sound Archive v0.6
 
 独立的 iOS Sony 耳机数据档案工具。应用以本地数据为中心，不依赖 Sound Connect 的界面，也不会直接读取其他 App 的沙盒。
 
 ## v0.3 更新
 
-- 界面结构：主界面为「耳机」首页（以当前耳机名称为大标题，展示连接状态、自动连接、电量、降噪控制，下方展示使用数据摘要）；「使用数据」为二级页面，内部分为总览、指标、统计、设备、数据中心五个分区。
+- 界面结构（v0.6.0 起参考 Sound Connect 原版，去掉新闻模块）：底部三个标签「我的设备」「探索」「菜单」。「我的设备」大标题为当前耳机型号，包含设备卡、电量、降噪与环境声、均衡器、连接设置与使用数据摘要；「探索」展示总览、指标、统计、设备四个分区（无新闻/资讯）；「菜单」包含 Sony 账号、云端备份与同步、数据对齐、数据管理、诊断与关于。
 - v0.3.4 数据展示重构：总览与设备页以「累计使用时长 / 使用次数 / 使用天数 / 最近使用」为核心，使用数据以小时分钟等可读单位展示；统计页提供设备排行、月度趋势与星期分布；跨本地 ZIP 与云端备份的重复记录按「设备 + 时间 + 数值」合并去重；日期统一为「2025年10月11日 08:52」等中文格式；卡片改为磨砂材质（`ultraThinMaterial`）替代玻璃效果；数据中心移除「只读接口测试」入口，云端备份同步页移除顶部说明卡片。
 - 指标独立时间线：累计声音压力、累计聆听时长、单次使用时长、每日使用记录分别查看。
 - 累计型字段按设备分组计算相邻快照增量；处理数值下降和 `rtc_reset_counter` 变化，避免跨设备直接相减。
@@ -18,6 +18,7 @@
 - 探测页新增「登录 Sony 账号（手机号 / 验证码）」：内嵌官方登录页走 OAuth2 授权码 + PKCE，登录成功后自动填入 Access Token。登录态在 App 内各页面共享并保存在本机钥匙串，Access Token 过期时用 Refresh Token 自动续期；登录后显示脱敏账号名（如 `138****1234`）。支持多个 Sony 账号共存与切换（账号管理页可切换、单独退出或全部退出），新登录不会顶掉已有账号；「当前账号」与「登录入口」分开展示，点账号栏只进入管理页、不会误退出登录。需要在 `project.yml` 的 `info.properties.SonyAuthClientID` 填入 Sound Connect 的 OAuth `client_id`，或直接在登录面板中粘贴一次（仅当前会话内存）；GitHub Actions 构建时从仓库 Secret `SONY_AUTH_CLIENT_ID` 读取并注入真实值，公开源码中只保留占位符。
 - 数据中心新增「云端备份同步」：登录 Sony 账号后列出 Sound Connect 云端备份（`GET /media_data`），通过限时下载地址只读下载 `sl_realm_backup_file` / `yh_backup_file`，用 Realm 动态 API 解析后写入本地档案（设备、声音压力、聆听时长、使用时长、每日使用、徽章）；重复同步自动去重。只读云端，不上传、不修改、不覆盖云端备份。登录后页面在「当前账号」显示脱敏账号名，点进去可切换/管理多个账号；「登录入口」独立成区，登录后变为「登录其他 Sony 账号」。登录状态跨页面共享并保存在本机钥匙串，Access Token 过期时自动用 Refresh Token 续期，续期失败（400/401）才清除该账号会话并提示重新登录。
 - v0.5.0 首页改版与自动连接：App 主界面直接是耳机控制页，导航标题使用耳机名称；耳机使用数据摘要显示在首页耳机下方，点击进入二级页面「使用数据」。新增「自动连接」（默认开启）：回到前台、耳机重新可用或 App 启动时自动重连上次使用的耳机，重连按 1s、2s…8s 退避最多 20 次；用户手动「断开控制会话」后不会自动重连，直到再次手动连接。Info.plist 增加 `UIBackgroundModes = external-accessory`，进入后台时尝试用后台任务与配件后台模式保持控制会话，避免切后台即断开；若系统仍回收会话，回前台会自动重连并刷新电量与降噪状态。首页的「可用耳机」仅在未连接时显示，协议列表与日志收进「诊断与连接说明」。
+- v0.6.0 原版界面与云端对齐：底部标签改为「我的设备 / 探索 / 菜单」，去掉新闻模块；主界面新增均衡器预设切换（MDR `EQEBB`：读取能力/当前预设并发送 `EQEBB_SET_PARAM`，以耳机回传的 NTFY 为准）；云端备份改为按文件头识别 SQLite（`SQLite format 3`，Sound Connect 2026 年起上传的整库备份）与旧版 Realm，SQLite 复用本地 SQLite 解析口径导入；新增「云端与本机数据对齐」：选择本机 Sound Connect 容器 ZIP，下载云端 SQLite 备份，以云端为底补齐本机独有行（忽略自增 id、按共有列规范化签名去重），预览差异后由用户确认，按实测流程（`GET /media_data/{key}/upload_url` 或 `POST /media_data` → `PUT` 预签名地址 → `PUT /media_data/{key}/meta_data`）上传覆盖云端；上传前自动把原云端备份保存到「文件 → SoundArchive-CloudOriginals」。
 - v0.5.1 体验修复：首页主标题改为当前连接耳机型号（如 `WF-1000XM5`）；移除全局 `.tint(.primary)` 与开关的自定义绿色，开关、滑块等控件恢复系统强调色与系统设计语言；环境声滑块状态拆到独立卡片，拖动不再触发整页重算；电量在存在左右耳时不再重复显示「电量」一栏；使用数据摘要与二级页面「使用数据」改为在后台线程按值类型快照一次性汇总，点击进入立即跳转并显示加载态，不再卡顿数秒。
 - v0.4.0 新增「Sony 耳机连接与控制」（v0.5.0 起移至 App 首页）（数据中心 → 耳机连接与控制）：通过 External Accessory（iAP2）协议 `jp.co.sony.songpal.mdr.link2` / `jp.co.sony.songpal.mdr.link` 打开控制会话，使用 MDR v2 协议完成握手（协议信息 / 能力 / 设备信息），读取型号、固件、电量（单体 / 左右耳 / 充电盒）与降噪状态（降噪 / 通透 / 关闭、环境声等级 0–20、关注语音），并可切换降噪模式、调整环境声等级与关注语音；页面附带诊断日志。iOS 不允许第三方 App 直接使用经典蓝牙 RFCOMM/SPP，因此与 Sound Connect 一样走 iAP2；同一时间只能有一个 App 持有配件会话，使用前需退出 Sound Connect，且耳机需先在系统蓝牙中连接。控制命令走 `NCASM_SET_PARAM (0x68) / InquiredType 0x17`，最终状态以耳机返回的 NTFY 为准。
 - GitHub Actions 使用 `macos-26` runner 构建未签名 IPA（部署目标为 iOS 26.0）。
@@ -70,11 +71,11 @@ SQLite 中的可读取表行会保留为 JSON 负载。已映射的字段包括�
 重要边界：
 
 1. `/anoid` 可能在 Sony 服务端创建临时匿名身份。它不是备份上传，但不应描述为完全没有服务端副作用。页面要求用户明确勾选后才允许执行。
-2. 其余接口当前只发 GET；客户端没有备份上传、恢复、覆盖或删除代码。
+2. 云端备份「同步」只发 GET；上传只存在于「云端与本机数据对齐」页面的显式确认流程（`GET upload_url` / `POST /media_data` / `PUT` S3 预签名地址 / `PUT meta_data`），不会自动执行恢复、删除或后台覆盖。
 3. 探测页的 Access Token 与 `x-anon-share` 只在测试期间存在于页面内存中，不写入 SwiftData、不写入日志，测试结束后页面清空输入。Access Token 可通过「登录 Sony 账号」自动获取，也可手动填入。登录会话（多个账号的 Access Token、Refresh Token、过期时间、脱敏账号名）保存在本机钥匙串（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`，不随备份迁移），退出某个账号只删除该账号，退出全部账号清空。
 4. HAR 中观察到的 `hc.sens.bda.ndmdhs.com/token` 是 POST 刷新令牌请求，本项目不调用它；登录流程调用的是 Seeds 授权服务器（`v1.api-auth.seeds.sony.com.cn`）的标准 OAuth 端点 `/user/authorize` 与 `/token`，使用用户本人在内嵌官方登录页主动输入的手机号 + 验证码，不采集或保存账号密码。`headphonesconnect://signin` 回调由 App 内 WebView 拦截，不经过系统或其他 App。
 5. 登录流程依赖 Sound Connect 真实的 OAuth `client_id`（该值未公开，需自行从 Sound Connect 的授权请求或抓包中获取），在 `project.yml` 的 `info.properties.SonyAuthClientID` 填写后重新生成项目，或在登录面板中临时粘贴一次；仓库默认只保留占位符，GitHub Actions 构建时通过仓库 Secret `SONY_AUTH_CLIENT_ID` 注入（该值取自用户本人 Sound Connect 刷新请求中的 `client_id`）。若授权服务器校验回调地址与 `client_id` 的绑定关系，`headphonesconnect://signin` 可能被拒绝，需要以实际返回的错误为准。
-6. 元数据读取成功不等于已下载备份文件；本版本已实测：仅凭登录得到的 Access Token 即可调用 `GET /media_data`、`GET /media_data/{key}/meta_data`、`GET /media_data/{key}/download_url` 并下载备份文件（`/data/property` 设置类接口仍需要 `x-anon-share`，本版本不处理设置类备份）。云端备份为未加密的 Realm 数据库，包含 `class_NSlLogData*`、`class_YhUseTime` 等表；导入时按与本地 SQLite 相同的指标口径换算，去重键包含备份键与表名。
+6. 元数据读取成功不等于已下载备份文件；本版本已实测：仅凭登录得到的 Access Token 即可调用 `GET /media_data`、`GET /media_data/{key}/meta_data`、`GET /media_data/{key}/download_url` 并下载备份文件（`/data/property` 设置类接口仍需要 `x-anon-share`，本版本不处理设置类备份）。2026 年 12 月抓包确认 Sound Connect 已把 `sl_realm_backup_file` / `yh_backup_file` 改为上传 SQLite 整库（`format_version` 4/5，与本地 `sl_main_data_repository.db` / `your_headphones.db` 对应），旧版为未加密 Realm；导入时按文件头自动识别，SQLite 沿用本地导入口径，Realm 沿用动态表解析口径，去重键包含备份键与表名。
 7. 下载使用文件型下载任务（超时 180 秒），下载完成先校验状态码、大小与空文件再读取，临时文件随即删除；下载到临时目录的 Realm 副本以可写模式打开，仅用于让 Realm 在副本上完成必要的文件格式升级（例如格式版本 23），不会写回云端或 Sound Connect 本地数据库。
 7. HAR 中 `/media_data/yh_visualization_backup_file/meta_data` 返回 404，因此没有作为有效接口接入。`backupfile_brir_*` 三个空间音频参数备份会在列表中出现，但当前版本不解析。
 
@@ -108,7 +109,7 @@ xcodebuild -project SoundArchive.xcodeproj \
 - 不修改原始 ZIP、Sound Connect 数据库或 Sony 云端数据。
 - 本地数据保存在 SwiftData；JSON 导出由用户主动触发。
 - 云端备份同步的登录会话保存在本机钥匙串中，用于跨页面保持登录与自动续期；登录页输入的手机号只在本地用于生成脱敏账号名（`138****1234`），不写入日志、不上传。云端探测页手动填写的 Access Token 仍仅保存在页面内存中。日志不输出 Token、匿名身份令牌或设置内容。
-- 云端备份同步下载的 Realm 文件只在系统临时目录解析后立即删除；导入结果写入本地 SwiftData 档案，不上传、不覆盖云端备份。
+- 云端备份同步下载的备份文件只在系统临时目录解析后立即删除；导入结果写入本地 SwiftData 档案，同步流程不上传、不覆盖云端备份。只有用户在「云端与本机数据对齐」页确认后才会上传合并后的 SQLite，且上传前原云端备份会先保存到应用「文件」目录。
 - 应用没有内置账号密码采集、第三方数据上传或隐藏遥测功能。
 
 ## 当前验证状态

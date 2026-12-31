@@ -36,7 +36,9 @@ enum SonyCloudBackupError: LocalizedError {
     case invalidResponse(String)
     case httpStatus(Int, String)
     case invalidDownloadURL
+    case invalidUploadURL
     case emptyDownload
+    case emptyUpload
     case tooLarge(Int)
 
     var errorDescription: String? {
@@ -47,8 +49,12 @@ enum SonyCloudBackupError: LocalizedError {
             return "\(endpoint) 返回 HTTP \(code)。"
         case .invalidDownloadURL:
             return "云端没有返回有效的 HTTPS 下载地址。"
+        case .invalidUploadURL:
+            return "云端没有返回有效的 HTTPS 上传地址。"
         case .emptyDownload:
             return "云端返回的备份内容为空。"
+        case .emptyUpload:
+            return "拒绝上传空的备份内容。"
         case .tooLarge(let bytes):
             return "备份文件超过安全上限（\(bytes) 字节），已停止下载。"
         }
