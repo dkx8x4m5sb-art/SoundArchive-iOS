@@ -259,14 +259,16 @@ jobs:
           SIMCTL_CHILD_SOUND_ARCHIVE_TEST_ZIP="$CONTAINER/synthetic-backup.zip" \
           SIMCTL_CHILD_SOUND_ARCHIVE_TEST_RESULT="$CONTAINER/import-result.json" \
             xcrun simctl launch "$SIM_UDID" com.dkx8x4m5sb.soundarchive
-          sleep 4
+          # 模拟器冷启动首屏可能需要几秒，等待导入任务完成并写出结果。
+          sleep 10
           xcrun simctl terminate "$SIM_UDID" com.dkx8x4m5sb.soundarchive || true
           sleep 2
 
           # 巡览录屏：依次切换耳机首页与使用数据的五个分区。
           SIMCTL_CHILD_SOUND_ARCHIVE_TEST_TOUR=1 \
             xcrun simctl launch "$SIM_UDID" com.dkx8x4m5sb.soundarchive
-          sleep 30
+          # 启动等待 + 6 个页面 × 4 秒巡览。
+          sleep 38
           xcrun simctl terminate "$SIM_UDID" com.dkx8x4m5sb.soundarchive || true
           sleep 2
 
@@ -275,7 +277,7 @@ jobs:
             n=$((tab + 1))
             SIMCTL_CHILD_SOUND_ARCHIVE_TEST_TAB="$tab" \
               xcrun simctl launch "$SIM_UDID" com.dkx8x4m5sb.soundarchive
-            sleep 3
+            sleep 5
             xcrun simctl io "$SIM_UDID" screenshot "artifacts/shot-0$n.png"
             xcrun simctl terminate "$SIM_UDID" com.dkx8x4m5sb.soundarchive || true
             sleep 1

@@ -114,6 +114,7 @@ final class SonyHeadphoneController {
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
     @ObservationIgnored private var manualDisconnect = false
     @ObservationIgnored private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    @ObservationIgnored private var isAccessoryManagerRegistered = false
 
     init() {
         let defaults = UserDefaults.standard
@@ -148,8 +149,8 @@ final class SonyHeadphoneController {
             }
             observers.append(token)
         }
-        EAAccessoryManager.shared().registerForLocalNotifications()
-        refreshAccessories()
+        // 配件的注册与首次枚举延迟到首页出现时（refreshAccessories / handleForeground），
+        // 避免拖慢 App 冷启动首屏。
     }
 
     // MARK: - 展示
@@ -164,6 +165,10 @@ final class SonyHeadphoneController {
     // MARK: - 配件发现
 
     func refreshAccessories() {
+        if !isAccessoryManagerRegistered {
+            isAccessoryManagerRegistered = true
+            EAAccessoryManager.shared().registerForLocalNotifications()
+        }
         let connected = EAAccessoryManager.shared().connectedAccessories
         accessories = connected.map { accessory in
             let protocols = accessory.protocolStrings
