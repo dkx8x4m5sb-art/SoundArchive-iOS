@@ -57,6 +57,19 @@ enum ArchiveFormat {
         monthFormatter.string(from: date)
     }
 
+    nonisolated(unsafe) private static let weekdayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.dateFormat = "EEEE"
+        return formatter
+    }()
+
+    /// 星期四
+    static func weekday(_ date: Date) -> String {
+        weekdayFormatter.string(from: date)
+    }
+
     /// 今天 / 昨天 / 3 天前 / 2025年10月11日
     static func relativeDay(_ date: Date) -> String {
         let calendar = Calendar.current

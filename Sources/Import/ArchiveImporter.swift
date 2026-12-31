@@ -193,7 +193,7 @@ final class ArchiveImporter {
            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             profile.merge(object) { current, _ in current }
         }
-        let id = string(profile["device_unique_id"] ?? profile["device_id"] ?? profile["tandem_uniqueId"] ?? profile["BLEAddress"] ?? profile["ble_address"] ?? profile["BLEHash"] ?? profile["ble_hash"] ?? profile["bluetooth_address"])
+        let id = string(profile["device_unique_id"] ?? profile["device_id"] ?? profile["unique_id"] ?? profile["uniqueId"] ?? profile["tandem_uniqueId"] ?? profile["tandem_unique_id"] ?? profile["BLEAddress"] ?? profile["ble_address"] ?? profile["BLEHash"] ?? profile["ble_hash"] ?? profile["bluetooth_address"])
         let name = string(profile["model_name"] ?? profile["model_series"] ?? profile["model"] ?? profile["name"] ?? profile["device_name"])
         guard !id.isEmpty else { return }
         let descriptor = FetchDescriptor<ArchiveDevice>(predicate: #Predicate { $0.deviceID == id })

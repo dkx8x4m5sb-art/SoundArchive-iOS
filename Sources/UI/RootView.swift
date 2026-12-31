@@ -897,7 +897,7 @@ private struct DeviceDetailView: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(ArchiveFormat.dayTime(session.start)).font(.subheadline.weight(.medium))
-                                    Text(ArchiveFormat.relativeDay(session.start)).font(.caption).foregroundStyle(.secondary)
+                                    Text(ArchiveFormat.weekday(session.start)).font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 Text(ArchiveFormat.minutes(session.minutes))
