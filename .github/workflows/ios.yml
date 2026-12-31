@@ -66,13 +66,18 @@ jobs:
               echo "已嵌入 $base"
             done
           fi
+          VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist" 2>/dev/null || echo 0.0.0)"
+          IPA="SoundArchive-unsigned-v${VERSION}.ipa"
           mkdir -p ipa/Payload
           cp -R "$APP" ipa/Payload/
           cd ipa
-          zip -qry ../SoundArchive-unsigned.ipa Payload
+          zip -qry "../${IPA}" Payload
+          cd ..
+          echo "IPA_FILE=${IPA}" >> "$GITHUB_ENV"
+          echo "已生成 ${IPA}"
 
       - uses: actions/upload-artifact@v4
         with:
           name: SoundArchive-unsigned-IPA
-          path: SoundArchive-unsigned.ipa
+          path: SoundArchive-unsigned-v*.ipa
           if-no-files-found: error
