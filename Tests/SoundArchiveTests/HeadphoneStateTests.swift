@@ -95,8 +95,8 @@ final class HeadphoneStateTests: XCTestCase {
 
     func testEqMessagesRejectUnrelatedOrTruncatedReplies() {
         XCTAssertEqual(MDRMessage.setEqPreset(0x14), [0x58, 0, 0x14, 0])
-        XCTAssertEqual(MDRMessage.parseEqStatus([0x53, 0, 0]), false)
-        XCTAssertEqual(MDRMessage.parseEqStatus([0x55, 0, 1]), true)
+        XCTAssertEqual(MDRMessage.parseEqStatus([0x53, 0, 0]), true)
+        XCTAssertEqual(MDRMessage.parseEqStatus([0x55, 0, 1]), false)
         XCTAssertNil(MDRMessage.parseEqStatus([0x53, 0, 2]))
         XCTAssertNil(MDRMessage.parseEqStatus([0x53, 1, 1]))
         XCTAssertNil(MDRMessage.parseEqParam([0x59, 1, 0, 0]))

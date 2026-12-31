@@ -28,6 +28,32 @@ struct HeadphoneEqualizer {
     private(set) var timedOut = false
     private(set) var receivedCapability = false
 
+    private(set) var bandCount = 0
+    private(set) var stepCount = 0
+    private(set) var curve: EqualizerCurve?
+    private(set) var pendingCurve: EqualizerCurve?
+
+    var supportsCustom: Bool {
+        bandCount == 6 && stepCount == 21 && presets.contains { $0.id == 0xA0 }
+    }
+
+    mutating func configure(bands: Int, steps: Int, presets: [MDREqPreset]) {
+        bandCount = bands
+        stepCount = steps
+        updatePresets(presets)
+        if !supportsCustom, pendingCurve != nil {
+            pending = nil
+            pendingCurve = nil
+        }
+    }
+
+    // 少数固件只返回参数。只在已确认型号和六段值后采用 XM5 的内置预设表。
+    mutating func inferXM5IfNeeded(model: String) {
+        guard !receivedCapability, curve != nil, model == SonyModel.xm5 || model == "WH-1000XM5" else { return }
+        let ids: [UInt8] = [0, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0xA0, 0xA1, 0xA2]
+        configure(bands: 6, steps: 21, presets: ids.map { MDREqPreset(id: $0, name: "") })
+    }
+
     func name(for id: UInt8) -> String {
         presets.first { $0.id == id }?.displayName ?? MDREqPreset.localizedName(id: id, fallback: "")
     }
@@ -37,6 +63,7 @@ struct HeadphoneEqualizer {
         presets = values
         if let pending, !values.contains(where: { $0.id == pending }) {
             self.pending = nil
+            pendingCurve = nil
         }
     }
 
@@ -44,6 +71,7 @@ struct HeadphoneEqualizer {
         available = value
         if !value {
             pending = nil
+            pendingCurve = nil
             timedOut = false
         }
     }
@@ -56,15 +84,29 @@ struct HeadphoneEqualizer {
         return true
     }
 
-    mutating func receive(_ id: UInt8) {
+    mutating func requestCurve(_ newCurve: EqualizerCurve) -> Bool {
+        guard available != false, supportsCustom, pending == nil,
+              current != 0xA0 || curve != newCurve else { return false }
+        pending = 0xA0
+        pendingCurve = newCurve
+        timedOut = false
+        return true
+    }
+
+    mutating func receive(_ id: UInt8, steps: [UInt8] = []) {
         current = id
-        if pending == id { pending = nil }
+        curve = EqualizerCurve(steps: steps)
+        if pending == id, pendingCurve == nil || pendingCurve == curve {
+            pending = nil
+            pendingCurve = nil
+        }
         timedOut = false
     }
 
     mutating func expireRequest() {
         guard pending != nil else { return }
         pending = nil
+        pendingCurve = nil
         timedOut = true
     }
 }

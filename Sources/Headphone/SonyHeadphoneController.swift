@@ -113,7 +113,12 @@ final class SonyHeadphoneController {
     @ObservationIgnored private var txBuffer = Data()
     @ObservationIgnored private var connectionTimeout: Task<Void, Never>?
     @ObservationIgnored private var eqConfirmation: Task<Void, Never>?
-    @ObservationIgnored private var nextSeq: UInt8 = 0
+    @ObservationIgnored private var transport = MDRTransport()
+    @ObservationIgnored private var ackTimeout: Task<Void, Never>?
+    @ObservationIgnored private var batteryPoll: Task<Void, Never>?
+    @ObservationIgnored private var functions: Set<UInt8>?
+    private(set) var colorCode: UInt8?
+    private(set) var sessionID = UUID()
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
     private(set) var manualDisconnect = false
@@ -162,13 +167,12 @@ final class SonyHeadphoneController {
     /// 首页主标题：优先显示型号（如 WF-1000XM5），没有型号时回退到配件名称。
     var displayName: String {
         if !connectedName.isEmpty {
-            return connectedModelNumber.isEmpty ? connectedName : connectedModelNumber
+            return SonyModel.name(modelName, connectedModelNumber, connectedName)
         }
         if let candidate = reconnectCandidate() {
-            return candidate.modelNumber.isEmpty ? candidate.name : candidate.modelNumber
+            return SonyModel.name(candidate.modelNumber, candidate.name)
         }
-        if !preferredAccessoryModel.isEmpty { return preferredAccessoryModel }
-        return preferredAccessoryName.isEmpty ? "Sony 耳机" : preferredAccessoryName
+        return SonyModel.name(preferredAccessoryModel, preferredAccessoryName)
     }
 
     // MARK: - 配件发现
@@ -288,11 +292,11 @@ final class SonyHeadphoneController {
             return false
         }
         session = newSession
+        sessionID = UUID()
         connectedName = info.name
         connectedModelNumber = info.modelNumber
         modelName = info.modelNumber
         firmwareVersion = info.firmware
-        nextSeq = 0
         state = .connecting
         appendLog("\(automatic ? "自动连接" : "打开会话")：\(info.name) · \(protocolString)")
 
@@ -304,8 +308,8 @@ final class SonyHeadphoneController {
         outputStream = output
         input.delegate = bridge
         output.delegate = bridge
-        input.schedule(in: RunLoop.main, forMode: .default)
-        output.schedule(in: RunLoop.main, forMode: .default)
+        input.schedule(in: RunLoop.main, forMode: .common)
+        output.schedule(in: RunLoop.main, forMode: .common)
         connectionTimeout = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
             guard let self, self.state == .connecting else { return }
@@ -321,17 +325,24 @@ final class SonyHeadphoneController {
     private func tearDownSession() {
         connectionTimeout?.cancel()
         connectionTimeout = nil
+        ackTimeout?.cancel()
+        ackTimeout = nil
+        batteryPoll?.cancel()
+        batteryPoll = nil
+        transport = MDRTransport()
+        functions = nil
+        colorCode = nil
         eqConfirmation?.cancel()
         eqConfirmation = nil
         if let input = inputStream {
             input.delegate = nil
             input.close()
-            input.remove(from: RunLoop.main, forMode: .default)
+            input.remove(from: RunLoop.main, forMode: .common)
         }
         if let output = outputStream {
             output.delegate = nil
             output.close()
-            output.remove(from: RunLoop.main, forMode: .default)
+            output.remove(from: RunLoop.main, forMode: .common)
         }
         inputStream = nil
         outputStream = nil
@@ -381,12 +392,26 @@ final class SonyHeadphoneController {
     /// 已连接后重新查询电量与降噪状态。
     func refreshStatus() {
         guard state.isConnected else { return }
-        send(MDRMessage.getBattery)
-        send(MDRMessage.getLeftRightBattery)
-        send(MDRMessage.getCradleBattery)
+        refreshBattery()
         send(MDRMessage.getNoiseControl)
         refreshEqualizer()
         appendLog("刷新耳机状态")
+    }
+
+    private func refreshBattery() {
+        guard state.isConnected else { return }
+        for query in MDRMessage.batteryQueries(functions: functions, model: displayName) { send(query) }
+    }
+
+    private func startBatteryUpdates() {
+        batteryPoll?.cancel()
+        batteryPoll = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                guard let self, self.state.isConnected else { return }
+                if UIApplication.shared.applicationState == .active { self.refreshBattery() }
+            }
+        }
     }
 
     func refreshEqualizer() {
@@ -471,6 +496,16 @@ final class SonyHeadphoneController {
     func setEqPreset(_ presetId: UInt8) {
         guard state.isConnected, equalizer.request(presetId) else { return }
         appendLog("请求切换均衡器：\(equalizer.name(for: presetId))")
+        send(MDRMessage.setEqPreset(presetId))
+    }
+
+    func setEqCurve(_ curve: EqualizerCurve) {
+        guard state.isConnected, equalizer.requestCurve(curve) else { return }
+        appendLog("请求写入自定义均衡器")
+        send(MDRMessage.setCustomEqualizer(curve))
+    }
+
+    private func awaitEqConfirmation(_ presetId: UInt8) {
         eqConfirmation?.cancel()
         // 优先等耳机推送，未收到再主动查询一次。超时不重发写入命令。
         eqConfirmation = Task { [weak self] in
@@ -482,7 +517,6 @@ final class SonyHeadphoneController {
             self.equalizer.expireRequest()
             self.appendLog("耳机未确认均衡器切换")
         }
-        send(MDRMessage.setEqPreset(presetId))
     }
 
     func setVoiceFocus(_ enabled: Bool) {
@@ -556,11 +590,20 @@ final class SonyHeadphoneController {
     }
 
     private func handle(_ frame: MDRFrame) {
+        if frame.isAck {
+            if frame.payload.isEmpty, transport.acknowledge(frame.seq) {
+                ackTimeout?.cancel()
+                sendNext()
+            }
+            return
+        }
         guard frame.type == MDRFrameCodec.DataType.dataMDR.rawValue
                 || frame.type == MDRFrameCodec.DataType.dataMDRNo2.rawValue else { return }
         enqueue(MDRFrameCodec.encode(type: MDRFrameCodec.DataType.ack.rawValue,
                                      seq: 1 - frame.seq, payload: []))
-        guard session != nil, let command = frame.payload.first else { return }
+        // 第二张命令表与第一张存在同号命令，只确认收到，不混入第一张表的状态。
+        guard session != nil, frame.type == MDRFrameCodec.DataType.dataMDR.rawValue,
+              transport.receive(frame), let command = frame.payload.first else { return }
         if !state.isConnected {
             guard let version = handshake.accept(frame.payload) else { return }
             connectionTimeout?.cancel()
@@ -575,36 +618,35 @@ final class SonyHeadphoneController {
             send(MDRMessage.getDeviceInfo(0x01))
             send(MDRMessage.getDeviceInfo(0x02))
             send(MDRMessage.getDeviceInfo(0x03))
-            refreshStatus()
+            send(MDRMessage.getSupportedFunctions)
+            send(MDRMessage.getNoiseControl)
+            refreshEqualizer()
+            startBatteryUpdates()
+            // 不提供功能表的旧固件仍可按型号回退查询。
+            if functions == nil { refreshBattery() }
             return
         }
         switch command {
         case 0x05:
             if let info = MDRMessage.parseDeviceInfo(frame.payload) {
                 switch info.type {
-                case 0x01: modelName = info.text
+                case 0x01:
+                    modelName = info.text
+                    equalizer.inferXM5IfNeeded(model: displayName)
+                case 0x03: colorCode = frame.payload[3]
                 case 0x02: firmwareVersion = info.text
                 default: break
                 }
             }
-        case 0x23:
+        case 0x07:
+            if let supported = MDRMessage.supportedFunctions(frame.payload) {
+                functions = supported
+                refreshBattery()
+            }
+        case 0x23, 0x25:
             if let parsed = MDRMessage.parseBattery(frame.payload) {
                 var merged = battery ?? MDRBatteryState()
-                if let value = parsed.singleLevel {
-                    merged.singleLevel = value
-                    merged.singleCharging = parsed.singleCharging
-                }
-                if let value = parsed.leftLevel {
-                    merged.leftLevel = value
-                    merged.leftCharging = parsed.leftCharging
-                }
-                if let value = parsed.rightLevel {
-                    merged.rightLevel = value
-                    merged.rightCharging = parsed.rightCharging
-                }
-                if let value = parsed.caseLevel {
-                    merged.caseLevel = value
-                }
+                merged.apply(parsed)
                 battery = merged
             }
         case 0x67, 0x69:
@@ -613,17 +655,19 @@ final class SonyHeadphoneController {
                 appendLog("降噪状态：\(parsed.mode.title) · 环境声 \(parsed.ambientLevel)")
             }
         case 0x51:
-            if let capability = MDRMessage.parseEqCapability(frame.payload) {
-                equalizer.updatePresets(capability.presets)
+            if let capability = MDRMessage.parseEqCapability(frame.payload), frame.payload[1] == 0 {
+                equalizer.configure(bands: capability.band, steps: capability.step, presets: capability.presets)
                 appendLog("均衡器：\(capability.presets.count) 个预设 · \(capability.band) 段")
             }
         case 0x53, 0x55:
-            if let available = MDRMessage.parseEqStatus(frame.payload) {
+            if let available = MDRMessage.parseEqStatus(frame.payload), frame.payload[1] == 0 {
                 equalizer.updateAvailability(available)
             }
         case 0x57, 0x59:
-            if let param = MDRMessage.parseEqParam(frame.payload) {
-                equalizer.receive(param.presetId)
+            if let param = MDRMessage.parseEqParam(frame.payload), frame.payload[1] == 0 {
+                equalizer.receive(param.presetId, steps: param.bandSteps)
+                equalizer.inferXM5IfNeeded(model: displayName)
+                if equalizer.pending == nil { eqConfirmation?.cancel() }
                 appendLog("均衡器预设：\(equalizer.name(for: param.presetId))")
             }
         default:
@@ -635,10 +679,39 @@ final class SonyHeadphoneController {
 
     private func send(_ payload: [UInt8]) {
         guard session != nil else { return }
-        let frame = MDRFrameCodec.encode(type: MDRFrameCodec.DataType.dataMDR.rawValue,
-                                         seq: nextSeq, payload: payload)
-        nextSeq = 1 - nextSeq
-        enqueue(frame)
+        transport.append(payload)
+        sendNext()
+    }
+
+    private func sendNext() {
+        while let packet = transport.begin() {
+            if packet.payload.first == 0x58 {
+                guard let id = equalizer.pending, packet.payload[2] == id else {
+                    transport.discardUnsent()
+                    continue
+                }
+                awaitEqConfirmation(id)
+            }
+            armAckTimeout()
+            enqueue(packet.bytes)
+            break
+        }
+    }
+
+    private func armAckTimeout() {
+        ackTimeout?.cancel()
+        ackTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            switch self.transport.timeout() {
+            case .advance: self.sendNext()
+            case .retry(let bytes):
+                self.armAckTimeout()
+                self.enqueue(bytes)
+            case .failed:
+                self.handleDisconnect(reason: "耳机未确认控制指令")
+            }
+        }
     }
 
     private func enqueue(_ data: Data) {

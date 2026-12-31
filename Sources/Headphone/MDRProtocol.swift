@@ -183,6 +183,7 @@ struct MDREqPreset: Identifiable, Equatable, Hashable {
         case 0x30: return "重低音"
         case 0x31: return "清晰"
         case 0xA0: return "自定义"
+        case 0xA1...0xA5: return "我的预设 \(id - 0xA0)"
         default:
             return fallback.isEmpty ? String(format: "预设 0x%02X", id) : fallback
         }
@@ -209,6 +210,7 @@ struct MDRBatteryState: Equatable {
     var leftLevel: Int?
     var rightLevel: Int?
     var caseLevel: Int?
+    var caseCharging: Charging = .unknown
     var singleCharging: Charging = .notCharging
     var leftCharging: Charging = .notCharging
     var rightCharging: Charging = .notCharging
@@ -229,7 +231,7 @@ enum MDRMessage {
     static let getNoiseControl: [UInt8] = [0x66, 0x17]
 
     // 均衡器（EQEBB，InquiredType 0x00 = PRESET_EQ）
-    static let getEqCapability: [UInt8] = [0x50, 0x00]
+    static let getEqCapability: [UInt8] = [0x50, 0x00, 0x01] // 最后一个字节为预设名称语言
     static let getEqStatus: [UInt8] = [0x52, 0x00]
     static let getEqParam: [UInt8] = [0x56, 0x00]
 
@@ -276,11 +278,11 @@ enum MDRMessage {
         return (band, step, presets)
     }
 
-    /// 解析 EQEBB_RET_STATUS（0x53）/ EQEBB_NTFY_STATUS（0x55）：第 3 字节 1 = 可用。
+    /// 解析 EQEBB_RET_STATUS（0x53）/ EQEBB_NTFY_STATUS（0x55）：第 3 字节 0 = 可用，1 = 禁用。
     static func parseEqStatus(_ payload: [UInt8]) -> Bool? {
         guard payload.count >= 3, payload[0] == 0x53 || payload[0] == 0x55,
               [0x00, 0x02, 0x03, 0x04].contains(payload[1]), payload[2] <= 1 else { return nil }
-        return payload[2] == 0x01
+        return payload[2] == 0x00
     }
 
     /// 解析 EQEBB_RET_PARAM（0x57）/ EQEBB_NTFY_PARAM（0x59）：[presetId, bandCount, bandSteps...]。
@@ -288,9 +290,11 @@ enum MDRMessage {
         guard payload.count >= 4, payload[0] == 0x57 || payload[0] == 0x59,
               [0x00, 0x02, 0x03, 0x04].contains(payload[1]) else { return nil }
         let presetID = payload[2]
-        let count = Int(payload[3])
-        guard payload.count >= 4 + count else { return nil }
-        return (presetID, Array(payload[4..<(4 + count)]))
+        let index = payload[1] == 0x03 ? 4 : 3
+        guard payload.count > index else { return nil }
+        let count = Int(payload[index])
+        guard payload.count >= index + 1 + count else { return nil }
+        return (presetID, Array(payload.dropFirst(index + 1).prefix(count)))
     }
 
     static func setNoiseControl(mode: MDRNoiseMode, ambientLevel: Int, voiceFocus: Bool) -> [UInt8] {
@@ -329,10 +333,11 @@ enum MDRMessage {
     }
 
     static func parseBattery(_ payload: [UInt8]) -> MDRBatteryState? {
-        guard payload.count >= 4, payload[0] == 0x23 else { return nil }
+        guard payload.count >= 4, payload[0] == 0x23 || payload[0] == 0x25 else { return nil }
         var state = MDRBatteryState()
         switch payload[1] {
-        case 0x00:
+        case 0x00, 0x08:
+            guard payload[2] <= 100 else { return nil }
             state.singleLevel = Int(payload[2])
             state.singleCharging = MDRBatteryState.Charging(rawValue: payload[3]) ?? .unknown
         case 0x01, 0x09:
@@ -343,6 +348,7 @@ enum MDRMessage {
             state.rightCharging = MDRBatteryState.Charging(rawValue: payload[5]) ?? .unknown
         case 0x02, 0x0A:
             state.caseLevel = Int(payload[2])
+            state.caseCharging = MDRBatteryState.Charging(rawValue: payload[3]) ?? .unknown
         default:
             return nil
         }
