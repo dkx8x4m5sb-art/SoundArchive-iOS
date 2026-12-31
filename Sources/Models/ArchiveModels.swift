@@ -14,6 +14,9 @@ final class ArchiveRecord {
     var source: String
     @Attribute(.unique) var dedupKey: String
     var payloadJSON: String
+    /// 旧版记录与未登录导入保持 nil。仅本机官方库中的可同步记录会分配账号。
+    var syncOwnerID: String?
+    var cloudSyncedAt: Date?
 
     init(timestamp: Date, deviceID: String = "", deviceName: String = "",
          category: String, metric: String, value: Double = 0, unit: String = "",
@@ -57,6 +60,8 @@ final class ImportSession {
     var recordCount: Int
     var duplicateCount: Int
     var warningsJSON: String
+    /// 仅保存空库所需的结构，不保存第二份用户行数据。
+    var backupSchemaData: Data?
 
     init(sourceName: String, recordCount: Int, duplicateCount: Int, warnings: [String]) {
         self.id = UUID()

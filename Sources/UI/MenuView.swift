@@ -2,9 +2,10 @@ import SwiftUI
 import SwiftData
 import UniformTypeIdentifiers
 
-/// 「菜单」页（参考 Sound Connect 原版）：账号、云端备份与对齐、数据管理、诊断与关于。
+/// 设置：账号、云端同步、数据管理与诊断。
 struct MenuView: View {
     @State private var session = SonySessionStore.shared
+    @State private var sync = ArchiveSyncCoordinator.shared
 
     var body: some View {
         List {
@@ -35,19 +36,21 @@ struct MenuView: View {
 
             Section {
                 NavigationLink {
-                    CloudBackupSyncView()
+                    ArchiveSyncView()
                 } label: {
-                    Label("云端备份与同步", systemImage: "icloud.and.arrow.down")
+                    HStack {
+                        Label("云端同步", systemImage: "icloud")
+                        Spacer()
+                        if sync.busy { ProgressView().controlSize(.small) }
+                        else if sync.hasError && sync.messageOwner == session.currentAccount?.id {
+                            Text("需要重试").font(.subheadline).foregroundStyle(.orange)
+                        } else {
+                            Text(sync.enabled ? "自动" : "手动").foregroundStyle(.secondary)
+                        }
+                    }
                 }
-                NavigationLink {
-                    CloudAlignmentView()
-                } label: {
-                    Label("云端与本机数据对齐", systemImage: "arrow.triangle.merge")
-                }
-            } header: {
-                Text("云端")
             } footer: {
-                Text("同步只读下载云端备份并写入本机档案；数据对齐会把本机官方数据合并进云端 SQLite 备份，需要你二次确认后才会覆盖上传。")
+                Text("管理自动上传、历史记录归属和云端恢复。")
             }
 
             Section {
@@ -73,12 +76,14 @@ struct MenuView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .navigationTitle("菜单")
+        .navigationTitle("设置")
     }
 }
 
 /// 数据管理：导入 Sound Connect ZIP、导出档案 JSON、查看导入历史。
 struct DataCenterView: View {
+    @State private var session = SonySessionStore.shared
+    @State private var sync = ArchiveSyncCoordinator.shared
     @Environment(\.modelContext) private var context
 
     @Query(sort: \ArchiveRecord.timestamp, order: .reverse) private var records: [ArchiveRecord]
@@ -96,7 +101,9 @@ struct DataCenterView: View {
             Section("本地数据") {
                 Button { showImporter = true } label: { Label("导入 Sound Connect ZIP", systemImage: "doc.zipper") }
                 Button { prepareExport() } label: { Label("导出档案数据 JSON", systemImage: "square.and.arrow.up") }
-                Text("导入仅在本机读取 ZIP 中的 SQLite 数据库。JSON 导出包含已解析记录、设备档案、导入历史和原始行负载；不会修改 Sound Connect 数据。")
+                Text(importNote)
+                    .font(.footnote).foregroundStyle(.secondary)
+                Text("导出包含已解析记录、设备档案、导入历史和原始行负载。")
                     .font(.caption).foregroundStyle(.secondary)
                 if isImporting { HStack { ProgressView(); Text("正在解析数据…").font(.footnote) } }
             }
@@ -138,6 +145,14 @@ struct DataCenterView: View {
         } message: { Text(alertMessage ?? "") }
     }
 
+    private var importNote: String {
+        guard session.isSignedIn else { return "未登录，新导入的数据将保留在本机。登录后可在「云端同步」中确认归属。" }
+        let label = session.accountLabel.isEmpty ? "当前 Sony 账号" : session.accountLabel
+        return sync.enabled
+            ? "新导入的使用记录和聆听数据会自动同步到 \(label)。可在「云端同步」中关闭。"
+            : "新记录会归入 \(label)，待你手动同步。"
+    }
+
     private func prepareExport() {
         let valid = records.filter { $0.timestamp > .distantPast }
         let formatter = ISO8601DateFormatter()
@@ -176,7 +191,11 @@ struct DataCenterView: View {
         do {
             let local = try PickedFile.materialize(url)
             staged = local
-            let report = try ArchiveImporter().importZIP(local, into: context)
+            let owner = session.currentAccount?.id
+            let report = try ArchiveImporter().importZIP(local, into: context, ownerID: owner)
+            if owner != nil, owner == session.currentAccount?.id, sync.enabled {
+                Task { await sync.sync(in: context) }
+            }
             let warningText = report.warnings.isEmpty ? "无" : report.warnings.joined(separator: "\n")
             alertMessage = "导入完成\n新增：\(report.inserted) 条\n重复：\(report.duplicates) 条\n发现文件：\(report.discoveredFiles.count) 个\n提示：\(warningText)"
         } catch { alertMessage = "导入失败：\(error.localizedDescription)" }

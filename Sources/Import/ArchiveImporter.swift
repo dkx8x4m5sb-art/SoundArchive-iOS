@@ -12,7 +12,10 @@ struct ImportReport {
 
 @MainActor
 final class ArchiveImporter {
-    func importZIP(_ sourceURL: URL, into context: ModelContext) throws -> ImportReport {
+    private var importingOwnerID: String?
+    func importZIP(_ sourceURL: URL, into context: ModelContext, ownerID: String? = nil) throws -> ImportReport {
+        importingOwnerID = ownerID
+        defer { importingOwnerID = nil }
         let access = sourceURL.startAccessingSecurityScopedResource()
         defer { if access { sourceURL.stopAccessingSecurityScopedResource() } }
 
@@ -52,10 +55,15 @@ final class ArchiveImporter {
              "StoredDevice.sqlite"].contains($0.lastPathComponent)
         }
 
+        var templates: [String: SonyBackupSchema] = [:]
         for dbURL in databaseURLs {
             do {
                 try ingestSQLite(url: dbURL, label: dbURL.lastPathComponent,
                                  into: context, report: &report)
+                if let domain = SonyBackupDomain(file: dbURL.lastPathComponent),
+                   templates[domain.rawValue] == nil || dbURL.lastPathComponent == LocalContainerReader.slMain {
+                    templates[domain.rawValue] = try? SonyBackupSchema.capture(from: dbURL, domain: domain)
+                }
             } catch {
                 report.warnings.append("\(dbURL.lastPathComponent)：\(error)")
             }
@@ -66,10 +74,12 @@ final class ArchiveImporter {
             report.warnings.append("发现 \(realmFiles.count) 个 Realm 数据库。当前版本先登记文件，Realm 专用解析器将在后续版本接入；原始文件不会被修改。")
         }
 
-        context.insert(ImportSession(sourceName: sourceURL.lastPathComponent,
+        let session = ImportSession(sourceName: sourceURL.lastPathComponent,
                                      recordCount: report.inserted,
                                      duplicateCount: report.duplicates,
-                                     warnings: report.warnings))
+                                     warnings: report.warnings)
+        if !templates.isEmpty { session.backupSchemaData = try? JSONEncoder().encode(templates) }
+        context.insert(session)
         try context.save()
         return report
     }
@@ -182,9 +192,11 @@ final class ArchiveImporter {
                               context: ModelContext, report: inout ImportReport) throws {
         let descriptor = FetchDescriptor<ArchiveRecord>(predicate: #Predicate { $0.dedupKey == digest })
         if try context.fetchCount(descriptor) > 0 { report.duplicates += 1; return }
-        context.insert(ArchiveRecord(timestamp: date, deviceID: deviceID, deviceName: deviceName,
+        let record = ArchiveRecord(timestamp: date, deviceID: deviceID, deviceName: deviceName,
                                      category: category, metric: metric, value: value, unit: unit,
-                                     source: "\(sourceFile)/\(table)", dedupKey: digest, payloadJSON: json(row)))
+                                     source: "\(sourceFile)/\(table)", dedupKey: digest, payloadJSON: json(row))
+        if record.backupDomain != nil { record.syncOwnerID = importingOwnerID }
+        context.insert(record)
         report.inserted += 1
     }
 

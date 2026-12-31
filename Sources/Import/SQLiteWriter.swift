@@ -87,9 +87,9 @@ final class SQLiteWriter {
             case let number as Double:
                 code = sqlite3_bind_double(statement, index, number)
             case let text as String:
-                code = sqlite3_bind_text(statement, index, text, -1, transient)
+                code = sqlite3_bind_text(statement, index, text, Int32(text.utf8.count), transient)
             case let data as Data:
-                code = data.withUnsafeBytes { raw in
+                code = data.isEmpty ? sqlite3_bind_zeroblob(statement, index, 0) : data.withUnsafeBytes { raw in
                     sqlite3_bind_blob(statement, index, raw.baseAddress, Int32(data.count), transient)
                 }
             default:

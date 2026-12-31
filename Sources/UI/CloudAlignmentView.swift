@@ -16,6 +16,8 @@ private struct AlignmentPlan: Identifiable {
 /// 以云端为底补入本机独有的行，预览差异后由用户确认再上传覆盖云端备份。
 struct CloudAlignmentView: View {
     @State private var session = SonySessionStore.shared
+    @State private var sync = ArchiveSyncCoordinator.shared
+    @State private var plannedFor: String?
     @State private var showPicker = false
     @State private var showLogin = false
     @State private var localDatabases: [String: Data] = [:]
@@ -28,7 +30,7 @@ struct CloudAlignmentView: View {
     @State private var showUploadConfirm = false
 
     private let client = SonyCloudBackupClient()
-    private let uploader = SonyCloudBackupUploader()
+    private let remote = SonyArchiveRemote()
 
     private var documentsDirectory: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -74,7 +76,7 @@ struct CloudAlignmentView: View {
                             Text(isAligning ? "正在下载云端并对比…" : "从云端下载并对齐")
                         }
                     }
-                    .disabled(isAligning || isUploading || localDatabases.isEmpty)
+                    .disabled(isAligning || isUploading || isLoadingLocal || sync.busy || localDatabases.isEmpty)
                 } else {
                     Button {
                         showLogin = true
@@ -109,7 +111,7 @@ struct CloudAlignmentView: View {
                             Text(isUploading ? "正在上传…" : "上传合并结果到云端（覆盖云端备份）")
                         }
                     }
-                    .disabled(isUploading || isAligning)
+                    .disabled(isUploading || isAligning || isLoadingLocal || sync.busy || !hasChanges)
                     Text("上传前会先把原云端备份保存到「文件 → SoundArchive-CloudOriginals」。上传按实测流程执行：取预签名地址 → PUT 文件 → 更新 meta_data。")
                         .font(.caption).foregroundStyle(.secondary)
                 } header: {
@@ -127,6 +129,12 @@ struct CloudAlignmentView: View {
             }
         }
         .navigationTitle("数据对齐")
+        .onChange(of: session.currentAccount?.id) { _, _ in
+            plans = []
+            plannedFor = nil
+            showUploadConfirm = false
+            notice = nil
+        }
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showPicker) {
             DocumentPicker(contentTypes: [.zip], onPick: { url in
@@ -188,6 +196,8 @@ struct CloudAlignmentView: View {
 
     @MainActor
     private func loadLocal(_ url: URL) async {
+        plans = []
+        localDatabases = [:]
         isLoadingLocal = true
         defer { isLoadingLocal = false }
         var staged: URL?
@@ -209,7 +219,7 @@ struct CloudAlignmentView: View {
 
     @MainActor
     private func buildPlans() async {
-        guard session.isSignedIn, !localDatabases.isEmpty else { return }
+        guard let account = session.currentAccount?.id, !localDatabases.isEmpty else { return }
         isAligning = true
         notice = nil
         plans = []
@@ -255,7 +265,10 @@ struct CloudAlignmentView: View {
                                               mergedData: result.data, report: result.report,
                                               originalCloud: cloudData, fileURL: fileURL))
             }
+            guard session.currentAccount?.id == account else { throw ArchiveSyncError.accountChanged }
+            plannedFor = account
             plans = newPlans
+            if !newPlans.isEmpty, !hasChanges { notes.append("没有可安全上传的新增数据。存在警告时请先检查预览。") }
             if !notes.isEmpty { notice = notes.joined(separator: "\n") }
             if newPlans.isEmpty && notes.isEmpty { notice = "没有可对齐的数据。" }
         } catch {
@@ -263,30 +276,42 @@ struct CloudAlignmentView: View {
         }
     }
 
+    private var hasChanges: Bool {
+        plans.contains { $0.report.addedRows > 0 && $0.report.warnings.isEmpty }
+    }
+
     @MainActor
     private func uploadPlans() async {
-        guard !plans.isEmpty else { return }
+        guard let account = plannedFor, account == session.currentAccount?.id,
+              hasChanges, sync.beginManualUpload() else { return }
         isUploading = true
-        defer { isUploading = false }
+        defer {
+            sync.endManualUpload()
+            isUploading = false
+            plans = []
+        }
+        var lines: [String] = []
         do {
             let token = try await session.validAccessToken()
-            let backupDirectory = documentsDirectory.appendingPathComponent("SoundArchive-CloudOriginals", isDirectory: true)
-            try FileManager.default.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
-            let stamp = Int(Date().timeIntervalSince1970)
-            var lines: [String] = []
+            let folder = documentsDirectory.appendingPathComponent("SoundArchive-CloudOriginals", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let store = session
             for plan in plans {
-                let originalURL = backupDirectory.appendingPathComponent("\(plan.key)-\(stamp).bin")
-                try plan.originalCloud.write(to: originalURL, options: .atomic)
-                do {
-                    try await uploader.upload(data: plan.mergedData, key: plan.key, accessToken: token)
-                    lines.append("\(plan.title)：已上传（合并 \(plan.report.mergedRows) 行，新增 \(plan.report.addedRows) 行）")
-                } catch {
-                    lines.append("\(plan.title)：上传失败 - \(error.localizedDescription)")
+                guard store.currentAccount?.id == account else { throw ArchiveSyncError.accountChanged }
+                guard plan.report.addedRows > 0, plan.report.warnings.isEmpty,
+                      let domain = SonyBackupDomain(rawValue: plan.key) else {
+                    lines.append("\(plan.title)已跳过，请查看差异或警告。")
+                    continue
                 }
+                let originalURL = folder.appendingPathComponent("\(plan.key)-\(UUID().uuidString).sqlite")
+                try plan.originalCloud.write(to: originalURL, options: [.atomic, .completeFileProtection])
+                try await remote.write(plan.mergedData, domain: domain, original: plan.originalCloud, token: token) {
+                    guard await store.currentAccount?.id == account else { throw ArchiveSyncError.accountChanged }
+                }
+                guard try await remote.read(domain, token: token) == plan.mergedData else { throw ArchiveSyncError.verification }
+                lines.append("\(plan.title)已上传并验证，新增 \(plan.report.addedRows) 行。")
             }
-            notice = lines.joined(separator: "\n") + "\n原云端备份已保存到「文件 → SoundArchive-CloudOriginals」。"
-        } catch {
-            notice = "上传失败：\(error.localizedDescription)"
-        }
+        } catch { lines.append("上传未完成，\(error.localizedDescription)") }
+        notice = lines.joined(separator: "\n")
     }
 }

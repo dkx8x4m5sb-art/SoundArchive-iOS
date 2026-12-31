@@ -93,7 +93,7 @@ struct SonyCloudBackupClient: Sendable {
 
     func download(key: String, accessToken: String) async throws -> Data {
         let url = try await fetchDownloadURL(forKey: key, accessToken: accessToken)
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = "GET"
         request.timeoutInterval = 180
         request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
@@ -168,7 +168,7 @@ struct SonyCloudBackupClient: Sendable {
         guard let url = URL(string: host + path) else {
             throw SonyCloudBackupError.invalidResponse(endpoint)
         }
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = "GET"
         request.timeoutInterval = 30
         request.setValue("application/json", forHTTPHeaderField: "Accept")

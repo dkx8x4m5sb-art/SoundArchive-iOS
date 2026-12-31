@@ -171,7 +171,9 @@ final class SonySessionStore {
         let identifier = raw.isEmpty
             ? (SonyTokenClaims.accountIdentifier(fromJWT: response.accessToken) ?? "")
             : raw
-        let id = Self.accountID(for: identifier, fallbackToken: response.accessToken)
+        // 显示名可由用户输入，归属优先取 Sony 登录凭据中的账号标识。
+        let id = Self.accountID(for: SonyTokenClaims.accountIdentifier(fromJWT: response.accessToken) ?? identifier,
+                                fallbackToken: response.accessToken)
         let label = SonyAccountMask.mask(identifier)
         let expires = Date().addingTimeInterval(TimeInterval(response.expiresIn ?? 1800)).timeIntervalSince1970
 
@@ -270,7 +272,7 @@ final class SonySessionStore {
     // MARK: - 持久化
 
     private static func accountID(for identifier: String, fallbackToken: String) -> String {
-        let seed = identifier.isEmpty ? "token:\(fallbackToken.prefix(64))" : identifier
+        let seed = identifier.isEmpty ? "token:\(fallbackToken)" : identifier
         let digest = SHA256.hash(data: Data(seed.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
     }
