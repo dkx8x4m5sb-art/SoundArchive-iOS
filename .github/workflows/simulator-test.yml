@@ -3,7 +3,7 @@ name: Simulator Test
 # 在 GitHub macOS runner 的 iPhone 模拟器中执行三件事：
 #   1. 运行 XCTest 单元测试（SQLiteReader / ArchiveImporter）。
 #   2. 用合成备份 ZIP 做端到端导入，并断言导入结果。
-#   3. 全程录屏 + 分标签页截图，作为 artifact 上传。
+#   3. 全程录屏 + 逐页截图（首页与使用数据各分区），作为 artifact 上传。
 #
 # 测试数据全部由脚本合成，不含任何真实用户备份。
 on:
@@ -263,15 +263,15 @@ jobs:
           xcrun simctl terminate "$SIM_UDID" com.dkx8x4m5sb.soundarchive || true
           sleep 2
 
-          # 巡览录屏：依次切换五个标签页。
+          # 巡览录屏：依次切换耳机首页与使用数据的五个分区。
           SIMCTL_CHILD_SOUND_ARCHIVE_TEST_TOUR=1 \
             xcrun simctl launch "$SIM_UDID" com.dkx8x4m5sb.soundarchive
-          sleep 24
+          sleep 30
           xcrun simctl terminate "$SIM_UDID" com.dkx8x4m5sb.soundarchive || true
           sleep 2
 
           # 逐页截图：每页单独启动，避免与切换时序错位漏拍。
-          for tab in 0 1 2 3 4; do
+          for tab in 0 1 2 3 4 5; do
             n=$((tab + 1))
             SIMCTL_CHILD_SOUND_ARCHIVE_TEST_TAB="$tab" \
               xcrun simctl launch "$SIM_UDID" com.dkx8x4m5sb.soundarchive
