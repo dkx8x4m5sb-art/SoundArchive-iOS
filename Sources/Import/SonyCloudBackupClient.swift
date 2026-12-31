@@ -146,6 +146,16 @@ struct SonyCloudBackupClient: Sendable {
 
     // MARK: - 请求
 
+    /// 把服务端返回的错误信息拼进错误描述，便于在界面上直接看到原因。
+    static func errorDetail(endpoint: String, data: Data) -> String {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return endpoint }
+        let message = (object["message"] as? String)
+            ?? (object["error_description"] as? String)
+            ?? (object["error"] as? String)
+            ?? ""
+        return message.isEmpty ? endpoint : "\(endpoint)（\(message)）"
+    }
+
     private func getJSON(path: String, accessToken: String, endpoint: String) async throws -> Data {
         let token = accessToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else { throw SonyCloudBackupError.httpStatus(401, endpoint) }
@@ -165,7 +175,7 @@ struct SonyCloudBackupClient: Sendable {
             throw SonyCloudBackupError.invalidResponse(endpoint)
         }
         guard (200..<300).contains(http.statusCode) else {
-            throw SonyCloudBackupError.httpStatus(http.statusCode, endpoint)
+            throw SonyCloudBackupError.httpStatus(http.statusCode, Self.errorDetail(endpoint: endpoint, data: data))
         }
         return data
     }

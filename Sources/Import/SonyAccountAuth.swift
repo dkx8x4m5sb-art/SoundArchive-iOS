@@ -150,11 +150,6 @@ struct SonyOAuthClient: Sendable {
     /// 用授权码 + code_verifier 换取 access_token。不持久化、不打印任何令牌。
     func exchange(code: String, verifier: String) async throws -> SonyTokenResponse {
         guard !config.clientID.isEmpty else { throw SonyOAuthError.missingClientID }
-        var request = URLRequest(url: config.authBaseURL.appendingPathComponent("token"))
-        request.httpMethod = "POST"
-        request.timeoutInterval = 30
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
         var body = URLComponents()
         body.queryItems = [
             URLQueryItem(name: "grant_type", value: "authorization_code"),
@@ -163,6 +158,27 @@ struct SonyOAuthClient: Sendable {
             URLQueryItem(name: "client_id", value: config.clientID),
             URLQueryItem(name: "code_verifier", value: verifier)
         ]
+        return try await sendTokenRequest(body: body)
+    }
+
+    /// 用 refresh_token 续期。Sony 的刷新响应不返回新的 refresh_token，此时继续沿用旧值。
+    func refresh(refreshToken: String) async throws -> SonyTokenResponse {
+        guard !config.clientID.isEmpty else { throw SonyOAuthError.missingClientID }
+        var body = URLComponents()
+        body.queryItems = [
+            URLQueryItem(name: "grant_type", value: "refresh_token"),
+            URLQueryItem(name: "refresh_token", value: refreshToken),
+            URLQueryItem(name: "client_id", value: config.clientID)
+        ]
+        return try await sendTokenRequest(body: body)
+    }
+
+    private func sendTokenRequest(body: URLComponents) async throws -> SonyTokenResponse {
+        var request = URLRequest(url: config.authBaseURL.appendingPathComponent("token"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.httpBody = body.percentEncodedQuery?.data(using: .utf8)
 
         let (data, response) = try await session.data(for: request)

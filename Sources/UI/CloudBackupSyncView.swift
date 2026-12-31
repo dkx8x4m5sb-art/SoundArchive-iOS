@@ -15,7 +15,7 @@ private struct CloudSyncOutcome: Identifiable {
 struct CloudBackupSyncView: View {
     @Environment(\.modelContext) private var context
 
-    @State private var accessToken = ""
+    @State private var session = SonySessionStore.shared
     @State private var showLogin = false
     @State private var medias: [SonyCloudBackupMedia] = []
     @State private var isLoadingList = false
@@ -38,26 +38,36 @@ struct CloudBackupSyncView: View {
             }
 
             Section("Sony 账号") {
-                if accessToken.isEmpty {
+                if session.isSignedIn {
+                    HStack(spacing: 12) {
+                        Image(systemName: "person.crop.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(.green)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(session.accountLabel.isEmpty ? "Sony 账号" : session.accountLabel)
+                                .font(.headline)
+                                .monospacedDigit()
+                            Text("已登录 · 登录状态保存在本机钥匙串")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Button("退出登录", role: .destructive) { signOut() }
+                            .font(.footnote)
+                    }
+                    .padding(.vertical, 2)
+                } else {
                     Button {
                         showLogin = true
                     } label: {
                         Label("登录 Sony 账号（手机号 / 验证码）", systemImage: "person.crop.circle.badge.checkmark")
                     }
-                    Text("Access Token 只保存在当前页面内存，离开页面即清空；不写入本机档案或日志。")
+                    Text("登录状态保存在本机钥匙串，Access Token 过期时自动续期；退出登录即清除。不会写入本机档案或日志。")
                         .font(.caption).foregroundStyle(.secondary)
-                } else {
-                    HStack {
-                        Label("已登录 Sony 账号", systemImage: "checkmark.seal.fill")
-                            .foregroundStyle(.green)
-                        Spacer()
-                        Button("退出登录", role: .destructive) { signOut() }
-                            .font(.footnote)
-                    }
                 }
             }
 
-            if !accessToken.isEmpty {
+            if session.isSignedIn {
                 Section("云端备份列表") {
                     if isLoadingList && medias.isEmpty {
                         HStack(spacing: 10) {
@@ -120,11 +130,19 @@ struct CloudBackupSyncView: View {
         }
         .navigationTitle("云端备份同步")
         .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await loadMedias() }
+        .task(id: session.isSignedIn) {
+            if session.isSignedIn {
+                await loadMedias()
+            } else {
+                medias = []
+            }
+        }
         .sheet(isPresented: $showLogin) {
-            SonyLoginSheet { token in
-                accessToken = token
+            SonyLoginSheet { response, account in
+                session.signIn(response: response, account: account)
                 outcomes = []
-                Task { await loadMedias() }
+                errorMessage = nil
             }
         }
         .alert("云端备份", isPresented: Binding(
@@ -165,13 +183,14 @@ struct CloudBackupSyncView: View {
 
     @MainActor
     private func loadMedias() async {
-        let token = accessToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !token.isEmpty else { return }
+        guard session.isSignedIn, !isLoadingList else { return }
         isLoadingList = true
         defer { isLoadingList = false }
         do {
+            let token = try await session.validAccessToken()
             medias = try await client.fetchMedias(accessToken: token)
         } catch {
+            if handleSessionFailure(error) { return }
             errorMessage = "读取云端备份列表失败：\(error.localizedDescription)"
         }
     }
@@ -197,7 +216,8 @@ struct CloudBackupSyncView: View {
 
         let outcome: CloudSyncOutcome
         do {
-            let data = try await client.download(key: media.key, accessToken: accessToken)
+            let token = try await session.validAccessToken()
+            let data = try await client.download(key: media.key, accessToken: token)
             let report = try CloudRealmImporter().importData(data, mediaKey: media.key, into: context)
             context.insert(ImportSession(sourceName: "云端备份 · \(media.displayName)",
                                          recordCount: report.inserted,
@@ -208,9 +228,14 @@ struct CloudBackupSyncView: View {
                                        inserted: report.inserted, duplicates: report.duplicates,
                                        devices: report.devices, error: nil)
         } catch {
+            let message: String
+            if handleSessionFailure(error) {
+                message = SonySessionError.expired.localizedDescription
+            } else {
+                message = error.localizedDescription
+            }
             outcome = CloudSyncOutcome(key: media.key, title: media.displayName,
-                                       inserted: 0, duplicates: 0, devices: 0,
-                                       error: error.localizedDescription)
+                                       inserted: 0, duplicates: 0, devices: 0, error: message)
         }
         outcomes.removeAll { $0.key == media.key }
         outcomes.append(outcome)
@@ -218,9 +243,29 @@ struct CloudBackupSyncView: View {
         return outcome
     }
 
+    /// 登录过期（本地会话过期或云端返回 401）时清空登录态并提示重新登录。
+    @MainActor
+    private func handleSessionFailure(_ error: Error) -> Bool {
+        let expired: Bool
+        if error is SonySessionError {
+            expired = true
+        } else if let backupError = error as? SonyCloudBackupError,
+                  case .httpStatus(let code, _) = backupError, code == 401 {
+            expired = true
+        } else {
+            expired = false
+        }
+        guard expired else { return false }
+        session.signOut()
+        medias = []
+        errorMessage = SonySessionError.expired.localizedDescription
+        return true
+    }
+
     private func signOut() {
-        accessToken = ""
+        session.signOut()
         medias = []
         outcomes = []
+        errorMessage = nil
     }
 }

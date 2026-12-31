@@ -13,8 +13,8 @@
 - 导出：将已解析记录、设备档案、导入历史和原始行 JSON 负载导出为 JSON 文件；尚未解析的 Realm 原文件不包含在导出中。
 - ZIP 解压增加路径遍历检查；SQLite 以只读方式打开。
 - 保留中国区 Sony 云端接口探测页；凭据仅在当前页面内存中使用，测试结束后清空。
-- 探测页新增「登录 Sony 账号（手机号 / 验证码）」：内嵌官方登录页走 OAuth2 授权码 + PKCE，登录成功后自动填入 Access Token（仅内存，不落盘）。需要在 `project.yml` 的 `info.properties.SonyAuthClientID` 填入 Sound Connect 的 OAuth `client_id`，或直接在登录面板中粘贴一次（仅当前会话内存）；GitHub Actions 构建时从仓库 Secret `SONY_AUTH_CLIENT_ID` 读取并注入真实值，公开源码中只保留占位符。
-- 数据中心新增「云端备份同步」：登录 Sony 账号后列出 Sound Connect 云端备份（`GET /media_data`），通过限时下载地址只读下载 `sl_realm_backup_file` / `yh_backup_file`，用 Realm 动态 API 解析后写入本地档案（设备、声音压力、聆听时长、使用时长、每日使用、徽章）；重复同步自动去重。只读云端，不上传、不修改、不覆盖云端备份。
+- 探测页新增「登录 Sony 账号（手机号 / 验证码）」：内嵌官方登录页走 OAuth2 授权码 + PKCE，登录成功后自动填入 Access Token。登录态在 App 内各页面共享并保存在本机钥匙串，Access Token 过期时用 Refresh Token 自动续期；登录后显示脱敏账号名（如 `138****1234`）。需要在 `project.yml` 的 `info.properties.SonyAuthClientID` 填入 Sound Connect 的 OAuth `client_id`，或直接在登录面板中粘贴一次（仅当前会话内存）；GitHub Actions 构建时从仓库 Secret `SONY_AUTH_CLIENT_ID` 读取并注入真实值，公开源码中只保留占位符。
+- 数据中心新增「云端备份同步」：登录 Sony 账号后列出 Sound Connect 云端备份（`GET /media_data`），通过限时下载地址只读下载 `sl_realm_backup_file` / `yh_backup_file`，用 Realm 动态 API 解析后写入本地档案（设备、声音压力、聆听时长、使用时长、每日使用、徽章）；重复同步自动去重。只读云端，不上传、不修改、不覆盖云端备份。登录后页面显示脱敏账号名与「退出登录」，不再重复出现登录入口；登录状态跨页面共享并保存在本机钥匙串，Access Token 过期时自动用 Refresh Token 续期，续期失败（400/401）才清除会话并提示重新登录。
 - GitHub Actions 使用 `macos-26` runner 构建未签名 IPA（部署目标为 iOS 26.0）。
 
 ## 数据导入范围
@@ -66,7 +66,7 @@ SQLite 中的可读取表行会保留为 JSON 负载。已映射的字段包括�
 
 1. `/anoid` 可能在 Sony 服务端创建临时匿名身份。它不是备份上传，但不应描述为完全没有服务端副作用。页面要求用户明确勾选后才允许执行。
 2. 其余接口当前只发 GET；客户端没有备份上传、恢复、覆盖或删除代码。
-3. Access Token 与 `x-anon-share` 只在测试期间存在于页面内存中，不写入 SwiftData、不写入日志，测试结束后页面清空输入。Access Token 可通过「登录 Sony 账号」自动获取，也可手动填入。
+3. 探测页的 Access Token 与 `x-anon-share` 只在测试期间存在于页面内存中，不写入 SwiftData、不写入日志，测试结束后页面清空输入。Access Token 可通过「登录 Sony 账号」自动获取，也可手动填入。登录会话（Access Token、Refresh Token、过期时间、脱敏账号名）保存在本机钥匙串（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`，不随备份迁移），退出登录即删除。
 4. HAR 中观察到的 `hc.sens.bda.ndmdhs.com/token` 是 POST 刷新令牌请求，本项目不调用它；登录流程调用的是 Seeds 授权服务器（`v1.api-auth.seeds.sony.com.cn`）的标准 OAuth 端点 `/user/authorize` 与 `/token`，使用用户本人在内嵌官方登录页主动输入的手机号 + 验证码，不采集或保存账号密码。`headphonesconnect://signin` 回调由 App 内 WebView 拦截，不经过系统或其他 App。
 5. 登录流程依赖 Sound Connect 真实的 OAuth `client_id`（该值未公开，需自行从 Sound Connect 的授权请求或抓包中获取），在 `project.yml` 的 `info.properties.SonyAuthClientID` 填写后重新生成项目，或在登录面板中临时粘贴一次；仓库默认只保留占位符，GitHub Actions 构建时通过仓库 Secret `SONY_AUTH_CLIENT_ID` 注入（该值取自用户本人 Sound Connect 刷新请求中的 `client_id`）。若授权服务器校验回调地址与 `client_id` 的绑定关系，`headphonesconnect://signin` 可能被拒绝，需要以实际返回的错误为准。
 6. 元数据读取成功不等于已下载备份文件；本版本已实测：仅凭登录得到的 Access Token 即可调用 `GET /media_data`、`GET /media_data/{key}/meta_data`、`GET /media_data/{key}/download_url` 并下载备份文件（`/data/property` 设置类接口仍需要 `x-anon-share`，本版本不处理设置类备份）。云端备份为未加密的 Realm 数据库，包含 `class_NSlLogData*`、`class_YhUseTime` 等表；导入时按与本地 SQLite 相同的指标口径换算，去重键包含备份键与表名。
@@ -102,7 +102,7 @@ xcodebuild -project SoundArchive.xcodeproj \
 - ZIP 在应用沙盒临时目录解压；SQLite 以只读模式打开。
 - 不修改原始 ZIP、Sound Connect 数据库或 Sony 云端数据。
 - 本地数据保存在 SwiftData；JSON 导出由用户主动触发。
-- 云端探测与云端备份同步使用的 Access Token 仅保存在页面内存中，不持久化；日志不输出 Token、匿名身份令牌或设置内容。
+- 云端备份同步的登录会话保存在本机钥匙串中，用于跨页面保持登录与自动续期；登录页输入的手机号只在本地用于生成脱敏账号名（`138****1234`），不写入日志、不上传。云端探测页手动填写的 Access Token 仍仅保存在页面内存中。日志不输出 Token、匿名身份令牌或设置内容。
 - 云端备份同步下载的 Realm 文件只在系统临时目录解析后立即删除；导入结果写入本地 SwiftData 档案，不上传、不覆盖云端备份。
 - 应用没有内置账号密码采集、第三方数据上传或隐藏遥测功能。
 

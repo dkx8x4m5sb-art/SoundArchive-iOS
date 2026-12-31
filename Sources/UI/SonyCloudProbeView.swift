@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SonyCloudProbeView: View {
+    @State private var session = SonySessionStore.shared
     @State private var accessToken = ""
     @State private var anonymousShare = ""
     @State private var isRunning = false
@@ -21,10 +22,27 @@ struct SonyCloudProbeView: View {
             }
 
             Section("测试凭据") {
-                Button {
-                    showSonyLogin = true
-                } label: {
-                    Label("登录 Sony 账号（手机号 / 验证码）", systemImage: "person.crop.circle.badge.checkmark")
+                if session.isSignedIn {
+                    HStack {
+                        Label(session.accountLabel.isEmpty ? "Sony 账号" : session.accountLabel,
+                              systemImage: "person.crop.circle.fill")
+                            .foregroundStyle(.green)
+                            .monospacedDigit()
+                        Spacer()
+                        Button("退出登录", role: .destructive) {
+                            session.signOut()
+                            loginNotice = "已退出 Sony 账号。"
+                        }
+                        .font(.footnote)
+                    }
+                    Text("登录状态保存在本机钥匙串，Access Token 过期时自动续期；测试结束后页面内存中的凭据仍会清空。")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Button {
+                        showSonyLogin = true
+                    } label: {
+                        Label("登录 Sony 账号（手机号 / 验证码）", systemImage: "person.crop.circle.badge.checkmark")
+                    }
                 }
                 if let loginNotice {
                     Text(loginNotice).font(.caption).foregroundStyle(.secondary)
@@ -91,10 +109,12 @@ struct SonyCloudProbeView: View {
             Button("确定", role: .cancel) { errorMessage = nil }
         } message: { Text(errorMessage ?? "") }
         .sheet(isPresented: $showSonyLogin) {
-            SonyLoginSheet { token in
-                accessToken = token
+            SonyLoginSheet { response, account in
+                session.signIn(response: response, account: account)
+                accessToken = response.accessToken
                 showTokenFields = true
-                loginNotice = "已登录 Sony 账号，Access Token 已自动填入（仅保存在当前页面内存）。"
+                let label = session.accountLabel.isEmpty ? "Sony 账号" : session.accountLabel
+                loginNotice = "已登录 \(label)，Access Token 已自动填入（仅保存在当前页面内存）。"
             }
         }
     }

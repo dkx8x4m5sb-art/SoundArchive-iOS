@@ -3,10 +3,11 @@ import WebKit
 
 /// 内嵌 WKWebView 打开 Sony 授权页；登录页（login.sonystyle.com.cn）由官方页面自行渲染。
 /// 授权完成后页面会跳转到 `headphonesconnect://signin?code=…`，由 Coordinator 拦截并回传。
+/// 同时从登录页 DOM 里读取用户输入的手机号（只在本机使用，用于脱敏展示账号名），读不到时回退到 Token 内的账号标识。
 struct SonyLoginWebView: UIViewRepresentable {
     let url: URL
     let redirectScheme: String
-    let onRedirect: @MainActor (URL) -> Void
+    let onRedirect: @MainActor (URL, String?) -> Void
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
@@ -27,9 +28,10 @@ struct SonyLoginWebView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate {
         private let redirectScheme: String
-        private let onRedirect: @MainActor (URL) -> Void
+        private let onRedirect: @MainActor (URL, String?) -> Void
+        private var capturedAccount: String?
 
-        init(redirectScheme: String, onRedirect: @escaping @MainActor (URL) -> Void) {
+        init(redirectScheme: String, onRedirect: @escaping @MainActor (URL, String?) -> Void) {
             self.redirectScheme = redirectScheme
             self.onRedirect = onRedirect
         }
@@ -38,25 +40,71 @@ struct SonyLoginWebView: UIViewRepresentable {
             _ webView: WKWebView,
             decidePolicyFor navigationAction: WKNavigationAction
         ) async -> WKNavigationActionPolicy {
-            if let url = navigationAction.request.url,
-               url.scheme?.lowercased() == redirectScheme.lowercased() {
-                onRedirect(url)
+            guard let url = navigationAction.request.url else { return .allow }
+            if url.scheme?.lowercased() == redirectScheme.lowercased() {
+                let live = await Self.captureAccount(from: webView)
+                let account = live.isEmpty ? capturedAccount : live
+                onRedirect(url, account)
                 return .cancel
             }
+            if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+                let live = await Self.captureAccount(from: webView)
+                if !live.isEmpty { capturedAccount = live }
+            }
             return .allow
+        }
+
+        /// 在登录页 DOM 中寻找手机号（明文 11 位或已脱敏形式），找不到返回空字符串。
+        private static let captureScript = """
+        (function() {
+          function pick(text) {
+            if (!text) return '';
+            var masked = String(text).match(/1[3-9]\\d\\*{2,8}\\d{4}/);
+            if (masked) return masked[0];
+            var plain = String(text).match(/1[3-9]\\d{9}/);
+            return plain ? plain[0] : '';
+          }
+          var inputs = document.querySelectorAll('input');
+          for (var i = 0; i < inputs.length; i++) {
+            var v = pick(inputs[i].value);
+            if (v) return v;
+          }
+          try {
+            for (var k in localStorage) {
+              var lv = pick(localStorage[k]);
+              if (lv) return lv;
+            }
+            for (var k2 in sessionStorage) {
+              var sv = pick(sessionStorage[k2]);
+              if (sv) return sv;
+            }
+          } catch (e) {}
+          var body = document.body ? document.body.innerText : '';
+          return pick(body);
+        })();
+        """
+
+        private static func captureAccount(from webView: WKWebView) async -> String {
+            await withCheckedContinuation { continuation in
+                webView.evaluateJavaScript(captureScript) { result, _ in
+                    let value = (result as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    continuation.resume(returning: value)
+                }
+            }
         }
     }
 }
 
 /// Sony 账号登录面板：走 Sound Connect 同款 OAuth2 授权码 + PKCE 流程。
 struct SonyLoginSheet: View {
-    let onSuccess: (String) -> Void
+    let onSuccess: (SonyTokenResponse, String?) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var pkce = SonyPKCE()
     @State private var manualClientID = ""
     @State private var isExchanging = false
     @State private var errorMessage: String?
+    @State private var capturedAccount: String?
 
     private let config = SonyAuthConfig.cn()
 
@@ -103,7 +151,8 @@ struct SonyLoginSheet: View {
                     .padding(.horizontal, 24)
             }
         } else if let authorizeURL = try? SonyOAuthClient(config: effectiveConfig).makeAuthorizationURL(pkce: pkce) {
-            SonyLoginWebView(url: authorizeURL, redirectScheme: effectiveConfig.redirectScheme) { callbackURL in
+            SonyLoginWebView(url: authorizeURL, redirectScheme: effectiveConfig.redirectScheme) { callbackURL, account in
+                if let account, !account.isEmpty { capturedAccount = account }
                 handleCallback(callbackURL)
             }
             .overlay {
@@ -142,7 +191,7 @@ struct SonyLoginSheet: View {
         Task {
             do {
                 let token = try await SonyOAuthClient(config: effectiveConfig).exchange(code: code, verifier: pkce.verifier)
-                onSuccess(token.accessToken)
+                onSuccess(token, capturedAccount)
                 dismiss()
             } catch {
                 isExchanging = false
