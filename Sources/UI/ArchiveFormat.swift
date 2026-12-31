@@ -5,7 +5,7 @@ import Foundation
 enum ArchiveFormat {
     private static let locale = Locale(identifier: "zh_CN")
 
-    nonisolated(unsafe) private static let dayFormatter: DateFormatter = {
+    private static let dayFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.calendar = Calendar(identifier: .gregorian)
@@ -13,7 +13,7 @@ enum ArchiveFormat {
         return formatter
     }()
 
-    nonisolated(unsafe) private static let dayTimeFormatter: DateFormatter = {
+    private static let dayTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.calendar = Calendar(identifier: .gregorian)
@@ -21,7 +21,7 @@ enum ArchiveFormat {
         return formatter
     }()
 
-    nonisolated(unsafe) private static let shortDayFormatter: DateFormatter = {
+    private static let shortDayFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.calendar = Calendar(identifier: .gregorian)
@@ -29,7 +29,7 @@ enum ArchiveFormat {
         return formatter
     }()
 
-    nonisolated(unsafe) private static let monthFormatter: DateFormatter = {
+    private static let monthFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.calendar = Calendar(identifier: .gregorian)
@@ -57,7 +57,7 @@ enum ArchiveFormat {
         monthFormatter.string(from: date)
     }
 
-    nonisolated(unsafe) private static let weekdayFormatter: DateFormatter = {
+    private static let weekdayFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.calendar = Calendar(identifier: .gregorian)

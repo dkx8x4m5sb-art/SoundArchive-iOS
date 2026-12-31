@@ -37,7 +37,7 @@ final class SonyHeadphoneController {
     }
 
     struct AccessoryInfo: Identifiable {
-        let id: UInt
+        let id: Int
         let name: String
         let modelNumber: String
         let firmware: String
@@ -94,7 +94,8 @@ final class SonyHeadphoneController {
                                  supportsMDR: protocols.contains(Self.protocolV2) || protocols.contains(Self.protocolV1),
                                  accessory: accessory)
         }
-        if let session, !connected.contains(where: { $0.connectionID == session.accessory.connectionID }) {
+        if let session, let current = session.accessory,
+           !connected.contains(where: { $0.connectionID == current.connectionID }) {
             handleDisconnect(reason: "耳机已断开连接")
         }
     }
