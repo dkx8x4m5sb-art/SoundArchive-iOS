@@ -134,8 +134,8 @@ final class SonyHeadphoneController {
         state = .connecting
         appendLog("打开会话：\(info.name) · \(protocolString)")
 
-        let bridge = StreamEventBridge { [weak self] stream, event in
-            self?.handleStreamEvent(stream, event: event)
+        let bridge = StreamEventBridge { [weak self] streamID, event in
+            self?.handleStreamEvent(streamID, event: event)
         }
         self.bridge = bridge
         inputStream = input
@@ -210,10 +210,11 @@ final class SonyHeadphoneController {
 
     // MARK: - 会话事件
 
-    private func handleStreamEvent(_ stream: Stream, event: Stream.Event) {
+    private func handleStreamEvent(_ streamID: ObjectIdentifier, event: Stream.Event) {
+        let isInput = inputStream.map { ObjectIdentifier($0) } == streamID
         switch event {
         case .openCompleted:
-            openedStreams |= (stream === inputStream ? 1 : 2)
+            openedStreams |= (isInput ? 1 : 2)
             if openedStreams == 3, !handshakeSent {
                 handshakeSent = true
                 state = .connected
@@ -225,7 +226,8 @@ final class SonyHeadphoneController {
         case .hasSpaceAvailable:
             flush()
         case .errorOccurred:
-            handleDisconnect(reason: "连接错误：\(stream.streamError?.localizedDescription ?? "未知错误")")
+            let failingStream = isInput ? inputStream : outputStream
+            handleDisconnect(reason: "连接错误：\(failingStream?.streamError?.localizedDescription ?? "未知错误")")
         case .endEncountered:
             handleDisconnect(reason: "耳机已关闭连接")
         default:
@@ -355,16 +357,19 @@ final class SonyHeadphoneController {
 }
 
 /// 把 StreamDelegate 回调转发到主 Actor。流被调度在主 RunLoop，回调发生在主线程。
-private final class StreamEventBridge: NSObject, StreamDelegate {
-    private let onEvent: @MainActor (Stream, Stream.Event) -> Void
+/// 只传递 Sendable 的流标识与事件值，避免把非 Sendable 的 Stream 跨隔离域传递。
+private final class StreamEventBridge: NSObject, StreamDelegate, @unchecked Sendable {
+    private let onEvent: @MainActor (ObjectIdentifier, Stream.Event) -> Void
 
-    init(onEvent: @escaping @MainActor (Stream, Stream.Event) -> Void) {
+    init(onEvent: @escaping @MainActor (ObjectIdentifier, Stream.Event) -> Void) {
         self.onEvent = onEvent
     }
 
     func stream(_ stream: Stream, handle eventCode: Stream.Event) {
+        let id = ObjectIdentifier(stream)
+        let raw = eventCode.rawValue
         MainActor.assumeIsolated {
-            onEvent(stream, eventCode)
+            onEvent(id, Stream.Event(rawValue: raw))
         }
     }
 }
