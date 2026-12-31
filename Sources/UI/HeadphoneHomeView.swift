@@ -147,8 +147,8 @@ struct DeviceHero: View {
                 if let battery {
                     HStack(alignment: .top, spacing: 10) {
                         if battery.hasEarbudReport {
-                            power("左耳", battery.connectedLeft, battery.leftCharging)
-                            power("右耳", battery.connectedRight, battery.rightCharging)
+                            power("左耳", battery.connectedLeft, battery.leftCharging, online: battery.leftOnline)
+                            power("右耳", battery.connectedRight, battery.rightCharging, online: battery.rightOnline)
                         } else if let level = battery.singleLevel {
                             power("耳机", level, battery.singleCharging)
                         }
@@ -166,7 +166,7 @@ struct DeviceHero: View {
         return state.title
     }
 
-    private func power(_ title: String, _ level: Int?, _ charging: MDRBatteryState.Charging) -> some View {
+    private func power(_ title: String, _ level: Int?, _ charging: MDRBatteryState.Charging, online: Bool? = nil) -> some View {
         VStack(spacing: 4) {
             Text(title).font(.caption).foregroundStyle(.secondary)
             if let level {
@@ -179,7 +179,7 @@ struct DeviceHero: View {
                 .lineLimit(1).minimumScaleFactor(0.75)
                 .accessibilityLabel("\(level)%\(charging == .charging ? "，充电中" : "")")
             } else {
-                Text("未连接").font(.subheadline).foregroundStyle(.secondary)
+                Text(online == true ? "读取中" : "未连接").font(.subheadline).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity)

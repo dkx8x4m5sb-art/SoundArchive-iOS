@@ -206,6 +206,8 @@ struct MDRBatteryState: Equatable {
         }
     }
 
+    var leftOnline: Bool?
+    var rightOnline: Bool?
     var singleLevel: Int?
     var leftLevel: Int?
     var rightLevel: Int?
@@ -330,6 +332,14 @@ enum MDRMessage {
         default:
             return nil
         }
+    }
+
+    static let getEarbudConnection: [UInt8] = [0x12, 0x01]
+
+    static func parseEarbudConnection(_ payload: [UInt8]) -> (left: Bool, right: Bool)? {
+        guard payload.count == 4, payload[0] == 0x13 || payload[0] == 0x15,
+              payload[1] == 1, payload[2] <= 1, payload[3] <= 1 else { return nil }
+        return (payload[2] == 1, payload[3] == 1)
     }
 
     static func parseBattery(_ payload: [UInt8]) -> MDRBatteryState? {

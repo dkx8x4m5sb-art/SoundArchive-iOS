@@ -400,6 +400,9 @@ final class SonyHeadphoneController {
 
     private func refreshBattery() {
         guard state.isConnected else { return }
+        if functions?.contains(0x11) == true || (functions == nil && displayName == SonyModel.xm5) {
+            send(MDRMessage.getEarbudConnection)
+        }
         for query in MDRMessage.batteryQueries(functions: functions, model: displayName) { send(query) }
     }
 
@@ -642,6 +645,14 @@ final class SonyHeadphoneController {
             if let supported = MDRMessage.supportedFunctions(frame.payload) {
                 functions = supported
                 refreshBattery()
+            }
+        case 0x13, 0x15:
+            if let online = MDRMessage.parseEarbudConnection(frame.payload) {
+                var merged = battery ?? MDRBatteryState()
+                let changed = merged.leftOnline != online.left || merged.rightOnline != online.right
+                merged.setConnection(left: online.left, right: online.right)
+                battery = merged
+                if changed && command == 0x15 { refreshBattery() }
             }
         case 0x23, 0x25:
             if let parsed = MDRMessage.parseBattery(frame.payload) {

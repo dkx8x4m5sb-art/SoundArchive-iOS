@@ -5,6 +5,8 @@ final class WF1000XM5Tests: XCTestCase {
     func testSonyModelCodesAndFriendlyNames() {
         XCTAssertEqual(SonyModel.name(" yy2963 "), "WF-1000XM5")
         XCTAssertEqual(SonyModel.name("YY2963", "耳机"), "WF-1000XM5")
+        XCTAssertEqual(SonyModel.name("LE_YY2963"), "WF-1000XM5")
+        XCTAssertEqual(SonyModel.name("Sony YY2963"), "WF-1000XM5")
         XCTAssertEqual(SonyModel.name("LE_WF1000XM5"), "WF-1000XM5")
         XCTAssertEqual(SonyModel.name("yy2954"), "WH-1000XM5")
         XCTAssertEqual(SonyModel.name("YY2985"), "WF-1000XM6")
@@ -42,6 +44,24 @@ final class WF1000XM5Tests: XCTestCase {
         XCTAssertEqual(battery.connectedLeft, 35)
         XCTAssertEqual(MDRMessage.parseBattery([0x25, 8, 0, 0, 30])?.singleLevel, 0)
         XCTAssertNil(MDRMessage.parseBattery([0x25, 9, 99, 0]))
+    }
+
+    func testConnectionReportWinsOverStaleBattery() throws {
+        let reported = try XCTUnwrap(MDRMessage.parseEarbudConnection([0x13, 1, 0, 1]))
+        var value = MDRBatteryState()
+        value.setConnection(left: reported.left, right: reported.right)
+        value.apply(try XCTUnwrap(MDRMessage.parseBattery([0x25, 1, 5, 0, 12, 0])))
+        XCTAssertNil(value.connectedLeft)
+        XCTAssertEqual(value.connectedRight, 12)
+        let notification = try XCTUnwrap(MDRMessage.parseEarbudConnection([0x15, 1, 1, 0]))
+        value.setConnection(left: notification.left, right: notification.right)
+        XCTAssertNil(value.connectedRight)
+        XCTAssertNil(value.connectedLeft) // 等待新电量，不恢复旧缓存
+        value.apply(try XCTUnwrap(MDRMessage.parseBattery([0x23, 1, 0, 0, 33, 0])))
+        XCTAssertEqual(value.connectedLeft, 0)
+        XCTAssertNil(value.connectedRight)
+        XCTAssertNil(MDRMessage.parseEarbudConnection([0x13, 2, 1, 0]))
+        XCTAssertNil(MDRMessage.parseEarbudConnection([0x15, 1, 255, 0]))
     }
 
     func testXM5CustomPacketAndCorrectAvailability() throws {

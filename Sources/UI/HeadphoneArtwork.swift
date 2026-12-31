@@ -29,7 +29,7 @@ struct HeadphoneArtwork: View {
     private func bud(left: Bool, level: Int?) -> some View {
         XM5Unit(left: left, silver: colorCode == 3)
             .aspectRatio(1.22, contentMode: .fit)
-            .opacity(battery?.hasEarbudReport == true && level == nil ? 0.32 : 1)
+            .opacity(battery?.hasEarbudReport == true && level == nil && (left ? battery?.leftOnline : battery?.rightOnline) != true ? 0.32 : 1)
     }
 }
 

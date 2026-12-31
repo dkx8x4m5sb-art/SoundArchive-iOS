@@ -13,6 +13,8 @@ enum SonyModel {
         for input in inputs {
             let key = input.uppercased().filter { $0.isLetter || $0.isNumber }
             if let known = aliases[key] { return known }
+            if key.hasPrefix("LE"), let known = aliases[String(key.dropFirst(2))] { return known }
+            if key.hasPrefix("SONY"), let known = aliases[String(key.dropFirst(4))] { return known }
             for series in ["WF", "WH", "WI", "MDR"] {
                 let prefix = series + "1000X"
                 if let start = key.range(of: prefix) {
@@ -33,10 +35,24 @@ enum SonyModel {
 }
 
 extension MDRBatteryState {
-    /// 只在左右分离的电量报文中把 0 当作离线。单体头戴和充电盒仍允许显示 0%。
-    var hasEarbudReport: Bool { leftLevel != nil || rightLevel != nil }
-    var connectedLeft: Int? { leftLevel.flatMap { (1...100).contains($0) ? $0 : nil } }
-    var connectedRight: Int? { rightLevel.flatMap { (1...100).contains($0) ? $0 : nil } }
+    /// 显式离线优先于缓存电量。没有连接状态报文时，左右耳的 0 值作为离线占位。
+    var hasEarbudReport: Bool { leftOnline != nil || rightOnline != nil || leftLevel != nil || rightLevel != nil }
+    var connectedLeft: Int? { visibleLevel(leftLevel, online: leftOnline) }
+    var connectedRight: Int? { visibleLevel(rightLevel, online: rightOnline) }
+
+    private func visibleLevel(_ level: Int?, online: Bool?) -> Int? {
+        guard online != false, let level, (0...100).contains(level),
+              level != 0 || online == true else { return nil }
+        return level
+    }
+
+    mutating func setConnection(left: Bool, right: Bool) {
+        if !left || leftOnline == false { leftLevel = nil; leftCharging = .unknown }
+        if !right || rightOnline == false { rightLevel = nil; rightCharging = .unknown }
+        leftOnline = left
+        rightOnline = right
+        singleLevel = nil
+    }
 
     mutating func apply(_ update: MDRBatteryState) {
         if update.hasEarbudReport {
