@@ -33,6 +33,12 @@ targets:
           - CFBundleURLName: com.dkx8x4m5sb.soundarchive
             CFBundleURLSchemes:
               - headphonesconnect
+        # Sony 耳机控制：与 Sound Connect 相同，通过 External Accessory（iAP2）协议通道通信。
+        UISupportedExternalAccessoryProtocols:
+          - jp.co.sony.songpal.mdr.link2
+          - jp.co.sony.songpal.mdr.link
+        NSBluetoothAlwaysUsageDescription: 用于连接 Sony 耳机并读取电量、降噪状态或切换降噪模式。
+        NSBluetoothPeripheralUsageDescription: 用于连接 Sony 耳机并读取电量、降噪状态或切换降噪模式。
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.dkx8x4m5sb.soundarchive
@@ -40,7 +46,7 @@ targets:
         SWIFT_VERSION: "6.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         IPHONEOS_DEPLOYMENT_TARGET: "26.0"
-        MARKETING_VERSION: "0.3.4"
+        MARKETING_VERSION: "0.4.0"
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Sound Archive
@@ -68,7 +74,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.dkx8x4m5sb.soundarchive.tests
         SWIFT_VERSION: "6.0"
         IPHONEOS_DEPLOYMENT_TARGET: "26.0"
-        MARKETING_VERSION: "0.3.4"
+        MARKETING_VERSION: "0.4.0"
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGN_STYLE: Automatic

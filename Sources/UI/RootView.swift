@@ -458,6 +458,11 @@ struct RootView: View {
                         .font(.caption).foregroundStyle(.secondary)
                     if isImporting { HStack { ProgressView(); Text("正在解析数据…").font(.footnote) } }
                 }
+                Section("Sony 耳机") {
+                    NavigationLink { HeadphoneControlView() } label: { Label("耳机连接与控制", systemImage: "headphones") }
+                    Text("通过系统蓝牙连接耳机后，读取电量与降噪状态，并可切换降噪 / 通透 / 关闭。iOS 同一时间只允许一个 App 占用控制会话，使用前请先退出 Sony Sound Connect。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Section("中国区 Sony 云端") {
                     NavigationLink { CloudBackupSyncView() } label: { Label("云端备份同步", systemImage: "arrow.triangle.2.circlepath") }
                     Text("仅在你主动进入并点击操作后发起请求。云端备份同步只读下载云端备份并导入本机，不会上传、修改或覆盖云端数据。")

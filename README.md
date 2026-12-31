@@ -16,6 +16,7 @@
 - 保留中国区 Sony 云端接口探测页代码（数据中心已移除入口）；凭据仅在当前页面内存中使用，测试结束后清空。
 - 探测页新增「登录 Sony 账号（手机号 / 验证码）」：内嵌官方登录页走 OAuth2 授权码 + PKCE，登录成功后自动填入 Access Token。登录态在 App 内各页面共享并保存在本机钥匙串，Access Token 过期时用 Refresh Token 自动续期；登录后显示脱敏账号名（如 `138****1234`）。支持多个 Sony 账号共存与切换（账号管理页可切换、单独退出或全部退出），新登录不会顶掉已有账号；「当前账号」与「登录入口」分开展示，点账号栏只进入管理页、不会误退出登录。需要在 `project.yml` 的 `info.properties.SonyAuthClientID` 填入 Sound Connect 的 OAuth `client_id`，或直接在登录面板中粘贴一次（仅当前会话内存）；GitHub Actions 构建时从仓库 Secret `SONY_AUTH_CLIENT_ID` 读取并注入真实值，公开源码中只保留占位符。
 - 数据中心新增「云端备份同步」：登录 Sony 账号后列出 Sound Connect 云端备份（`GET /media_data`），通过限时下载地址只读下载 `sl_realm_backup_file` / `yh_backup_file`，用 Realm 动态 API 解析后写入本地档案（设备、声音压力、聆听时长、使用时长、每日使用、徽章）；重复同步自动去重。只读云端，不上传、不修改、不覆盖云端备份。登录后页面在「当前账号」显示脱敏账号名，点进去可切换/管理多个账号；「登录入口」独立成区，登录后变为「登录其他 Sony 账号」。登录状态跨页面共享并保存在本机钥匙串，Access Token 过期时自动用 Refresh Token 续期，续期失败（400/401）才清除该账号会话并提示重新登录。
+- v0.4.0 新增「Sony 耳机连接与控制」（数据中心 → 耳机连接与控制）：通过 External Accessory（iAP2）协议 `jp.co.sony.songpal.mdr.link2` / `jp.co.sony.songpal.mdr.link` 打开控制会话，使用 MDR v2 协议完成握手（协议信息 / 能力 / 设备信息），读取型号、固件、电量（单体 / 左右耳 / 充电盒）与降噪状态（降噪 / 通透 / 关闭、环境声等级 0–20、关注语音），并可切换降噪模式、调整环境声等级与关注语音；页面附带诊断日志。iOS 不允许第三方 App 直接使用经典蓝牙 RFCOMM/SPP，因此与 Sound Connect 一样走 iAP2；同一时间只能有一个 App 持有配件会话，使用前需退出 Sound Connect，且耳机需先在系统蓝牙中连接。控制命令走 `NCASM_SET_PARAM (0x68) / InquiredType 0x17`，最终状态以耳机返回的 NTFY 为准。
 - GitHub Actions 使用 `macos-26` runner 构建未签名 IPA（部署目标为 iOS 26.0）。
 
 ## 数据导入范围
