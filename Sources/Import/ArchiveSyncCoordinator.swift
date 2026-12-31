@@ -4,7 +4,10 @@ import SwiftData
 
 protocol ArchiveRemote: Sendable {
     func read(_ domain: SonyBackupDomain, token: String) async throws -> Data?
-    func write(_ data: Data, domain: SonyBackupDomain, original: Data?, token: String,
+    func needsRecovery(_ domain: SonyBackupDomain, account: String) -> Bool
+    func recover(_ domain: SonyBackupDomain, account: String, cloud: Data?, token: String,
+                 validate: @escaping @Sendable () async throws -> Void) async throws
+    func write(_ data: Data, domain: SonyBackupDomain, original: Data?, account: String, token: String,
                validate: @escaping @Sendable () async throws -> Void) async throws
 }
 
@@ -12,19 +15,33 @@ struct SonyArchiveRemote: ArchiveRemote {
     let client = SonyCloudBackupClient()
     let uploader = SonyCloudBackupUploader()
 
+    func needsRecovery(_ domain: SonyBackupDomain, account: String) -> Bool {
+        uploader.hasPendingMetadata(account: account, key: domain.rawValue)
+    }
+
+    func recover(_ domain: SonyBackupDomain, account: String, cloud: Data?, token: String,
+                 validate: @escaping @Sendable () async throws -> Void) async throws {
+        try await uploader.recoverMetadata(account: account, key: domain.rawValue, cloud: cloud, accessToken: token) {
+            try await validate()
+            let current = try await client.download(key: domain.rawValue, accessToken: token)
+            guard current == cloud else { throw ArchiveSyncError.changed }
+            try await validate()
+        }
+    }
+
     func read(_ domain: SonyBackupDomain, token: String) async throws -> Data? {
         let list = try await client.fetchMedias(accessToken: token)
         guard list.contains(where: { $0.key == domain.rawValue }) else { return nil }
         return try await client.download(key: domain.rawValue, accessToken: token)
     }
 
-    func write(_ data: Data, domain: SonyBackupDomain, original: Data?, token: String,
+    func write(_ data: Data, domain: SonyBackupDomain, original: Data?, account: String, token: String,
                validate: @escaping @Sendable () async throws -> Void) async throws {
         if original == nil {
             try await validate()
             guard try await read(domain, token: token) == nil else { throw ArchiveSyncError.changed }
         }
-        try await uploader.upload(data: data, key: domain.rawValue, accessToken: token,
+        try await uploader.upload(data: data, key: domain.rawValue, account: account, accessToken: token,
                                   creating: original == nil) {
             try await validate()
             if let original {
@@ -153,11 +170,12 @@ final class ArchiveSyncCoordinator {
                 $0.syncOwnerID == account && $0.cloudSyncedAt == nil
             })
             let pending = try work.fetch(descriptor).filter { $0.backupDomain != nil }
-            guard !pending.isEmpty else { message = "没有待上传的记录"; return }
+            let recovery = SonyBackupDomain.allCases.filter { remote.needsRecovery($0, account: account) }
+            guard !pending.isEmpty || !recovery.isEmpty else { message = "没有待上传的记录"; return }
             var results: [String] = []
             for domain in SonyBackupDomain.allCases {
                 let records = pending.filter { $0.backupDomain == domain }
-                guard !records.isEmpty else { continue }
+                guard !records.isEmpty || recovery.contains(domain) else { continue }
                 try check(account, automatic: automatic)
                 message = "正在同步\(domain.title)…"
                 do {
@@ -188,11 +206,19 @@ final class ArchiveSyncCoordinator {
         try check(account, automatic: automatic)
         let cloud = try await remote.read(domain, token: token)
         try check(account, automatic: automatic)
+        if remote.needsRecovery(domain, account: account) {
+            try await remote.recover(domain, account: account, cloud: cloud, token: token) {
+                try await self.check(account, automatic: automatic)
+            }
+            try check(account, automatic: automatic)
+        }
+        guard !records.isEmpty else { return 0 }
         var template: SonyBackupSchema?
         if cloud == nil {
             let sessions = try work.fetch(FetchDescriptor<ImportSession>(sortBy: [SortDescriptor(\.importedAt, order: .reverse)]))
             for item in sessions {
-                guard let data = item.backupSchemaData,
+                guard item.schemaOwnerID == nil || item.schemaOwnerID == account,
+                      let data = item.backupSchemaData,
                       let schemas = try? JSONDecoder().decode([String: SonyBackupSchema].self, from: data),
                       let schema = schemas[domain.rawValue] else { continue }
                 template = schema
@@ -213,7 +239,7 @@ final class ArchiveSyncCoordinator {
         }.value
         try check(account, automatic: automatic)
         guard result.added > 0 else { return 0 }
-        try await remote.write(result.data, domain: domain, original: cloud, token: token) {
+        try await remote.write(result.data, domain: domain, original: cloud, account: account, token: token) {
             try await self.check(account, automatic: automatic)
         }
         try check(account, automatic: automatic)

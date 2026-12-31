@@ -11,7 +11,7 @@ private struct CloudSyncOutcome: Identifiable {
     var id: String { key }
 }
 
-/// 云端备份同步：登录 Sony 账号 → 列出 Sound Connect 云端备份 → 只读下载并导入本机档案。
+/// 从云端恢复：登录 Sony 账号 → 列出 Sound Connect 云端备份 → 只读下载并导入本机档案。
 struct CloudBackupSyncView: View {
     @Environment(\.modelContext) private var context
 
@@ -23,7 +23,8 @@ struct CloudBackupSyncView: View {
     @State private var isSyncingAll = false
     @State private var outcomes: [CloudSyncOutcome] = []
     @State private var errorMessage: String?
-    @AppStorage("cloudBackupLastSyncAt") private var lastSyncAt: Double = 0
+    @State private var lastRestoreAt: Date?
+    @State private var listRequestID: UUID?
 
     private let client = SonyCloudBackupClient()
 
@@ -107,38 +108,24 @@ struct CloudBackupSyncView: View {
                     } label: {
                         HStack {
                             if isSyncingAll { ProgressView() }
-                            Text(isSyncingAll ? "正在同步云端备份…" : "同步核心备份到本机")
+                            Text(isSyncingAll ? "正在恢复云端备份…" : "恢复核心备份到本机")
                         }
                         .frame(maxWidth: .infinity)
                     }
                     .disabled(isSyncingAll || coreMedias.isEmpty)
-                    Text("同步会下载「Safe Listening 备份」与「Your Headphones 备份」，自动识别 SQLite（新版）或 Realm（旧版）后写入本机档案。已存在的记录自动跳过，重复同步不会重复计数。BRIR 空间音频参数备份目前只列出、不解析。")
+                    Text("恢复会下载「Safe Listening 备份」与「Your Headphones 备份」，自动识别 SQLite（新版）或 Realm（旧版）后写入本机档案。已存在的记录自动跳过，重复恢复不会重复计数。BRIR 空间音频参数备份目前只列出、不解析。")
                         .font(.caption).foregroundStyle(.secondary)
-                    if lastSyncAt > 0 {
-                        Text("上次同步：\(ArchiveFormat.dayTime(Date(timeIntervalSince1970: lastSyncAt)))")
+                    if let lastRestoreAt {
+                        Text("上次恢复于 \(ArchiveFormat.dayTime(lastRestoreAt))")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 } header: {
-                    Text("同步")
-                }
-            }
-
-            if session.isSignedIn {
-                Section {
-                    NavigationLink {
-                        CloudAlignmentView()
-                    } label: {
-                        Label("云端与本机数据对齐", systemImage: "arrow.triangle.merge")
-                    }
-                    Text("把本机官方数据包里云端缺少的记录合并进云端 SQLite 备份，预览确认后再上传；上传前会自动保存原云端备份。")
-                        .font(.caption).foregroundStyle(.secondary)
-                } header: {
-                    Text("数据对齐")
+                    Text("恢复到本机")
                 }
             }
 
             if !outcomes.isEmpty {
-                Section("同步结果") {
+                Section("恢复结果") {
                     ForEach(outcomes) { outcome in
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
@@ -159,16 +146,19 @@ struct CloudBackupSyncView: View {
                 }
             }
         }
-        .navigationTitle("云端备份同步")
+        .navigationTitle("从云端恢复")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await loadMedias() }
         .task(id: session.currentAccount?.id) {
             outcomes = []
             errorMessage = nil
-            if session.isSignedIn {
+            listRequestID = nil
+            isLoadingList = false
+            medias = []
+            lastRestoreAt = nil
+            if let account = session.currentAccount?.id {
+                lastRestoreAt = UserDefaults.standard.object(forKey: "archive.lastRestore." + account) as? Date
                 await loadMedias()
-            } else {
-                medias = []
             }
         }
         .sheet(isPresented: $showLogin) {
@@ -200,7 +190,7 @@ struct CloudBackupSyncView: View {
                 if syncingKeys.contains(media.key) {
                     ProgressView()
                 } else {
-                    Button("同步") {
+                    Button("恢复") {
                         Task { await sync(media) }
                     }
                     .buttonStyle(.bordered)
@@ -216,33 +206,40 @@ struct CloudBackupSyncView: View {
 
     @MainActor
     private func loadMedias() async {
-        guard session.isSignedIn, !isLoadingList else { return }
+        guard let account = session.currentAccount?.id, !isLoadingList else { return }
+        let requestID = UUID()
+        listRequestID = requestID
         isLoadingList = true
-        defer { isLoadingList = false }
+        defer { if listRequestID == requestID { isLoadingList = false } }
         do {
             let token = try await session.validAccessToken()
-            medias = try await client.fetchMedias(accessToken: token)
+            guard session.currentAccount?.id == account, !Task.isCancelled else { return }
+            let response = try await client.fetchMedias(accessToken: token)
+            guard session.currentAccount?.id == account, listRequestID == requestID, !Task.isCancelled else { return }
+            medias = response
         } catch {
-            if handleSessionFailure(error) { return }
+            guard session.currentAccount?.id == account, listRequestID == requestID, !Task.isCancelled else { return }
+            if handleSessionFailure(error, account: account) { return }
             errorMessage = "读取云端备份列表失败：\(error.localizedDescription)"
         }
     }
 
     @MainActor
     private func syncAllCore() async {
-        guard !isSyncingAll, syncingKeys.isEmpty else { return }
+        guard let account = session.currentAccount?.id, !isSyncingAll, syncingKeys.isEmpty else { return }
         isSyncingAll = true
         defer { isSyncingAll = false }
         for media in coreMedias {
+            guard session.currentAccount?.id == account, !Task.isCancelled else { return }
             await sync(media)
         }
     }
 
     @MainActor @discardableResult
     private func sync(_ media: SonyCloudBackupMedia) async -> CloudSyncOutcome {
-        guard !syncingKeys.contains(media.key) else {
+        guard let account = session.currentAccount?.id, !syncingKeys.contains(media.key) else {
             return outcomes.first { $0.key == media.key }
-                ?? CloudSyncOutcome(key: media.key, title: media.displayName, inserted: 0, duplicates: 0, devices: 0, error: "正在同步中。")
+                ?? CloudSyncOutcome(key: media.key, title: media.displayName, inserted: 0, duplicates: 0, devices: 0, error: "正在恢复中。")
         }
         syncingKeys.insert(media.key)
         defer { syncingKeys.remove(media.key) }
@@ -250,7 +247,10 @@ struct CloudBackupSyncView: View {
         let outcome: CloudSyncOutcome
         do {
             let token = try await session.validAccessToken()
+            guard session.currentAccount?.id == account else { throw ArchiveSyncError.accountChanged }
             let data = try await client.download(key: media.key, accessToken: token)
+            try Task.checkCancellation()
+            guard session.currentAccount?.id == account else { throw ArchiveSyncError.accountChanged }
             let report = try CloudBackupImportService().importData(data, mediaKey: media.key, into: context)
             context.insert(ImportSession(sourceName: "云端备份 · \(media.displayName)",
                                          recordCount: report.inserted,
@@ -262,7 +262,7 @@ struct CloudBackupSyncView: View {
                                        devices: report.devices, error: nil)
         } catch {
             let message: String
-            if handleSessionFailure(error) {
+            if handleSessionFailure(error, account: account) {
                 message = SonySessionError.expired.localizedDescription
             } else {
                 message = error.localizedDescription
@@ -270,15 +270,19 @@ struct CloudBackupSyncView: View {
             outcome = CloudSyncOutcome(key: media.key, title: media.displayName,
                                        inserted: 0, duplicates: 0, devices: 0, error: message)
         }
+        guard session.currentAccount?.id == account else { return outcome }
         outcomes.removeAll { $0.key == media.key }
         outcomes.append(outcome)
-        if outcome.error == nil { lastSyncAt = Date().timeIntervalSince1970 }
+        if outcome.error == nil {
+            lastRestoreAt = Date()
+            UserDefaults.standard.set(lastRestoreAt, forKey: "archive.lastRestore." + account)
+        }
         return outcome
     }
 
-    /// 登录过期（本地会话过期或云端返回 401）时清空登录态并提示重新登录。
+    /// 登录过期（本地会话过期或云端返回 401）只移除发起请求的账号。
     @MainActor
-    private func handleSessionFailure(_ error: Error) -> Bool {
+    private func handleSessionFailure(_ error: Error, account: String) -> Bool {
         let expired: Bool
         if error is SonySessionError {
             expired = true
@@ -289,7 +293,8 @@ struct CloudBackupSyncView: View {
             expired = false
         }
         guard expired else { return false }
-        session.signOut()
+        guard session.currentAccount?.id == account else { return true }
+        session.removeAccount(account)
         medias = []
         errorMessage = SonySessionError.expired.localizedDescription
         return true

@@ -62,6 +62,7 @@ final class ImportSession {
     var warningsJSON: String
     /// 仅保存空库所需的结构，不保存第二份用户行数据。
     var backupSchemaData: Data?
+    var schemaOwnerID: String?
 
     init(sourceName: String, recordCount: Int, duplicateCount: Int, warnings: [String]) {
         self.id = UUID()

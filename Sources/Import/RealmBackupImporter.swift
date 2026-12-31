@@ -195,7 +195,7 @@ final class CloudRealmImporter {
                                      deviceID: deviceID, deviceName: deviceName, source: source,
                                      context: context, report: &report)
                 }
-                if let deviceInfo {
+                if deviceInfo != nil {
                     upsertDevice(id: deviceID, name: deviceName, color: color, context: context, report: &report)
                 }
                 return

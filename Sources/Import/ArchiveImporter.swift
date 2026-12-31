@@ -78,7 +78,10 @@ final class ArchiveImporter {
                                      recordCount: report.inserted,
                                      duplicateCount: report.duplicates,
                                      warnings: report.warnings)
-        if !templates.isEmpty { session.backupSchemaData = try? JSONEncoder().encode(templates) }
+        if !templates.isEmpty {
+            session.backupSchemaData = try? JSONEncoder().encode(templates)
+            session.schemaOwnerID = ownerID
+        }
         context.insert(session)
         try context.save()
         return report
@@ -101,7 +104,7 @@ final class ArchiveImporter {
 
     private func ingest(row: [String: Any], table: String, filename: String,
                         context: ModelContext, report: inout ImportReport) throws {
-        let deviceID = string(row["device_unique_id"] ?? row["device_id"] ?? row["tandem_uniqueId"])
+        let deviceID = string(row["device_unique_id"] ?? row["device_id"] ?? row["tandem_uniqueId"] ?? row["unique_id"] ?? row["uniqueId"])
         let deviceName = string(row["name"] ?? row["device_name"] ?? row["model_name"])
         var date = Date.distantPast
         var category = "原始数据"

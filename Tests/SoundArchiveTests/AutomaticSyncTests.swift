@@ -29,7 +29,12 @@ private actor TestArchiveRemote: ArchiveRemote {
         tokens.insert(token)
         return archives[domain]
     }
-    func write(_ data: Data, domain: SonyBackupDomain, original: Data?, token: String,
+    nonisolated func needsRecovery(_ domain: SonyBackupDomain, account: String) -> Bool { false }
+    func recover(_ domain: SonyBackupDomain, account: String, cloud: Data?, token: String,
+                 validate: @escaping @Sendable () async throws -> Void) async throws {
+        XCTFail("不应恢复未中断的上传")
+    }
+    func write(_ data: Data, domain: SonyBackupDomain, original: Data?, account: String, token: String,
                validate: @escaping @Sendable () async throws -> Void) async throws {
         await beforeWrite?()
         try await validate()
@@ -71,8 +76,11 @@ final class AutomaticSyncTests: XCTestCase {
                                                  tokenType: "Bearer", expiresIn: 1800), account: name)
     }
 
+    private var checkContext: ModelContext?
     private func rows() throws -> [ArchiveRecord] {
-        try ModelContext(context.container).fetch(FetchDescriptor<ArchiveRecord>())
+        let check = ModelContext(context.container)
+        checkContext = check
+        return try check.fetch(FetchDescriptor<ArchiveRecord>())
     }
 
     private func loadArchive(owner: String?) throws {

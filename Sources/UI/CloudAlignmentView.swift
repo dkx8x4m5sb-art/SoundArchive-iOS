@@ -305,7 +305,7 @@ struct CloudAlignmentView: View {
                 }
                 let originalURL = folder.appendingPathComponent("\(plan.key)-\(UUID().uuidString).sqlite")
                 try plan.originalCloud.write(to: originalURL, options: [.atomic, .completeFileProtection])
-                try await remote.write(plan.mergedData, domain: domain, original: plan.originalCloud, token: token) {
+                try await remote.write(plan.mergedData, domain: domain, original: plan.originalCloud, account: account, token: token) {
                     guard await store.currentAccount?.id == account else { throw ArchiveSyncError.accountChanged }
                 }
                 guard try await remote.read(domain, token: token) == plan.mergedData else { throw ArchiveSyncError.verification }

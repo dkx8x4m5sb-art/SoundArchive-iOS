@@ -153,6 +153,7 @@ final class SonySessionStore {
 
     private let storage: any SonySessionStorage
     private let client: SonyOAuthClient
+    @ObservationIgnored private var refreshTasks = [String: Task<String, Error>]()
 
     init(storage: any SonySessionStorage = SonyKeychain(service: "com.dkx8x4m5sb.soundarchive.sony-session"),
          config: SonyAuthConfig = .cn(),
@@ -172,8 +173,14 @@ final class SonySessionStore {
             ? (SonyTokenClaims.accountIdentifier(fromJWT: response.accessToken) ?? "")
             : raw
         // 显示名可由用户输入，归属优先取 Sony 登录凭据中的账号标识。
-        let id = Self.accountID(for: SonyTokenClaims.accountIdentifier(fromJWT: response.accessToken) ?? identifier,
-                                fallbackToken: response.accessToken)
+        let claim = SonyTokenClaims.accountIdentifier(fromJWT: response.accessToken)
+        let canonical = Self.accountID(for: claim ?? identifier, fallbackToken: response.accessToken)
+        // 旧版会话可能用登录页填写的手机号计算 id。只有登录凭据确认同一账号时才沿用原归属。
+        let previous = accounts.first { old in
+            old.id == canonical || (claim != nil && SonyTokenClaims.accountIdentifier(fromJWT: old.accessToken) == claim)
+        }
+        let id = previous?.id ?? canonical
+        refreshTasks.removeValue(forKey: id)?.cancel()
         let label = SonyAccountMask.mask(identifier)
         let expires = Date().addingTimeInterval(TimeInterval(response.expiresIn ?? 1800)).timeIntervalSince1970
 
@@ -206,6 +213,7 @@ final class SonySessionStore {
 
     /// 退出指定账号（只删除该账号，其他账号保留）；若删除的是当前账号，自动切到剩余账号。
     func removeAccount(_ accountID: String) {
+        refreshTasks.removeValue(forKey: accountID)?.cancel()
         accounts.removeAll { $0.id == accountID }
         if activeAccountID == accountID {
             activeAccountID = accounts.first?.id
@@ -231,6 +239,8 @@ final class SonySessionStore {
 
     /// 退出全部账号。
     func signOutAll() {
+        for task in refreshTasks.values { task.cancel() }
+        refreshTasks.removeAll()
         accounts = []
         activeAccountID = nil
         storage.delete()
@@ -246,9 +256,21 @@ final class SonySessionStore {
             removeAccount(current.id)
             throw SonySessionError.expired
         }
+        // 启动同步和恢复页面可能同时触发续期。每个账号只提交一次刷新请求。
+        if let running = refreshTasks[current.id] { return try await running.value }
+        let task = Task { try await self.refreshAccount(current) }
+        refreshTasks[current.id] = task
+        return try await task.value
+    }
+
+    private func refreshAccount(_ current: SonyAccount) async throws -> String {
+        defer { if !Task.isCancelled { refreshTasks[current.id] = nil } }
         do {
+            try Task.checkCancellation()
             let response = try await client.refresh(refreshToken: current.refreshToken)
-            guard let index = accounts.firstIndex(where: { $0.id == current.id }) else {
+            try Task.checkCancellation()
+            guard let index = accounts.firstIndex(where: { $0.id == current.id }),
+                  accounts[index].accessToken == current.accessToken else {
                 throw SonySessionError.notSignedIn
             }
             accounts[index].accessToken = response.accessToken
@@ -261,6 +283,7 @@ final class SonySessionStore {
             persist()
             return accounts[index].accessToken
         } catch let error as SonyOAuthError {
+            try Task.checkCancellation()
             if case .httpStatus(let code, _) = error, code == 400 || code == 401 {
                 removeAccount(current.id)
                 throw SonySessionError.expired

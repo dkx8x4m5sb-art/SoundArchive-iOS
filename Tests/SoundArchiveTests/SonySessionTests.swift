@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import SoundArchive
 
 private final class MemorySessionStorage: SonySessionStorage {
@@ -9,7 +10,7 @@ private final class MemorySessionStorage: SonySessionStorage {
 }
 
 /// 仅用于测试的 URLProtocol 桩：按静态 handler 返回固定响应。
-private final class StubURLProtocol: URLProtocol {
+final class StubURLProtocol: URLProtocol {
     nonisolated(unsafe) static var handler: (@Sendable (URLRequest) -> (Int, Data))?
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -152,6 +153,22 @@ final class SonySessionTests: XCTestCase {
             XCTAssertFalse(store.isSignedIn)
             XCTAssertNil(storage.data)
         }
+    }
+
+    func testSimultaneousLaunchAndRestoreRefreshOnce() async throws {
+        let body = Data(#"{"access_token":"renewed","token_type":"Bearer","expires_in":1800}"#.utf8)
+        let (store, session) = makeExpiredStore(storage: MemorySessionStorage(), status: 200, body: "")
+        defer { session.invalidateAndCancel() }
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        StubURLProtocol.handler = { _ in
+            calls.withLock { $0 += 1 }
+            return (200, body)
+        }
+        async let first = store.validAccessToken()
+        async let second = store.validAccessToken()
+        let values = try await [first, second]
+        XCTAssertEqual(values, ["renewed", "renewed"])
+        XCTAssertEqual(calls.withLock { $0 }, 1)
     }
 
     // MARK: - 多账号共存与切换

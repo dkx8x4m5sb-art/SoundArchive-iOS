@@ -39,6 +39,7 @@ enum ArchiveSyncError: LocalizedError {
     case verification
     case unavailable
     case invalidMetadata
+    case pendingMetadata
 
     var errorDescription: String? {
         switch self {
@@ -48,6 +49,7 @@ enum ArchiveSyncError: LocalizedError {
         case .accountChanged: return "当前账号已更换或自动同步已关闭。"
         case .verification: return "未能确认云端写入，记录保留在待同步列表。"
         case .unavailable: return "云端备份暂时不可用，未覆盖原文件。"
+        case .pendingMetadata: return "上次上传未完成，请在云端同步中点按立即同步，然后重新对齐。"
         case .invalidMetadata: return "无法确认云端备份版本，已停止写入。"
         }
     }
@@ -162,7 +164,7 @@ enum SonyArchiveMerge {
             let blobs = Set(info.filter { ($0["type"] as? String)?.uppercased() == "BLOB" }.compactMap { $0["name"] as? String })
             let columnList = columns.map(identifier).joined(separator: ",")
             let values = Array(repeating: "?", count: columns.count).joined(separator: ",")
-            let sql = "INSERT INTO \(identifier(table)) (\(columnList)) VALUES (\(values))"
+            let sql = "INSERT OR ABORT INTO \(identifier(table)) (\(columnList)) VALUES (\(values))"
             let existing = try reader.checkedQuery("SELECT \(columnList) FROM \(identifier(table))")
             var seen = Set<Data>()
             for row in existing { seen.insert(try signature(row, columns)) }
