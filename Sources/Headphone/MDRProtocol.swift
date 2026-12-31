@@ -81,6 +81,7 @@ enum MDRFrameCodec {
         guard let raw = unescape(Array(frame[1..<(frame.count - 1)])), raw.count >= 7 else { return nil }
         let type = raw[0]
         let seq = raw[1]
+        guard seq <= 1 else { return nil }
         let length = Int(raw[2]) << 24 | Int(raw[3]) << 16 | Int(raw[4]) << 8 | Int(raw[5])
         let body = Array(raw[6..<(raw.count - 1)])
         guard body.count == length else { return nil }
@@ -115,7 +116,9 @@ struct MDRFrameParser {
             }
             if start > 0 { buffer.removeFirst(start) }
             guard let end = buffer.dropFirst().firstIndex(of: MDRFrameCodec.endMarker) else { break }
-            let candidate = Array(buffer[0...end])
+            // 丢失结束标记后，从最近的未转义起始标记恢复，避免吞掉下一帧。
+            let startIndex = buffer[..<end].lastIndex(of: MDRFrameCodec.startMarker) ?? 0
+            let candidate = Array(buffer[startIndex...end])
             buffer.removeFirst(end + 1)
             if let frame = MDRFrameCodec.decode(candidate) {
                 frames.append(frame)
@@ -255,30 +258,35 @@ enum MDRMessage {
         let count = Int(payload[index])
         var cursor = index + 1
         var presets: [MDREqPreset] = []
+        var seen = Set<UInt8>()
         for _ in 0..<count {
-            guard cursor < payload.count else { break }
+            guard cursor < payload.count else { return nil }
             let presetID = payload[cursor]
             cursor += 1
-            guard cursor < payload.count else { break }
+            guard cursor < payload.count else { return nil }
             let length = Int(payload[cursor])
             cursor += 1
-            guard cursor + length <= payload.count else { break }
+            guard cursor + length <= payload.count else { return nil }
             let name = String(bytes: Array(payload[cursor..<(cursor + length)]), encoding: .utf8) ?? ""
             cursor += length
-            presets.append(MDREqPreset(id: presetID, name: name))
+            if seen.insert(presetID).inserted {
+                presets.append(MDREqPreset(id: presetID, name: name))
+            }
         }
         return (band, step, presets)
     }
 
     /// 解析 EQEBB_RET_STATUS（0x53）/ EQEBB_NTFY_STATUS（0x55）：第 3 字节 1 = 可用。
     static func parseEqStatus(_ payload: [UInt8]) -> Bool? {
-        guard payload.count >= 3, payload[0] == 0x53 || payload[0] == 0x55 else { return nil }
+        guard payload.count >= 3, payload[0] == 0x53 || payload[0] == 0x55,
+              [0x00, 0x02, 0x03, 0x04].contains(payload[1]), payload[2] <= 1 else { return nil }
         return payload[2] == 0x01
     }
 
     /// 解析 EQEBB_RET_PARAM（0x57）/ EQEBB_NTFY_PARAM（0x59）：[presetId, bandCount, bandSteps...]。
     static func parseEqParam(_ payload: [UInt8]) -> (presetId: UInt8, bandSteps: [UInt8])? {
-        guard payload.count >= 4, payload[0] == 0x57 || payload[0] == 0x59 else { return nil }
+        guard payload.count >= 4, payload[0] == 0x57 || payload[0] == 0x59,
+              [0x00, 0x02, 0x03, 0x04].contains(payload[1]) else { return nil }
         let presetID = payload[2]
         let count = Int(payload[3])
         guard payload.count >= 4 + count else { return nil }

@@ -88,12 +88,8 @@ final class SonyHeadphoneController {
     private(set) var protocolVersion = ""
     private(set) var battery: MDRBatteryState?
     private(set) var noise: MDRNoiseState?
-    /// 均衡器：历史预设、当前预设与是否可用（耳机不支持时保持为空）。
-    private(set) var eqPresets: [MDREqPreset] = []
-    private(set) var eqPresetId: UInt8?
-    private(set) var eqAvailable: Bool?
-    /// 是否已收到任何均衡器回复，用于界面区分“读取中”和“不支持”。
-    private(set) var eqResponded = false
+    private(set) var equalizer = HeadphoneEqualizer()
+    private(set) var handshake = MDRHandshake()
     private(set) var log: [String] = []
 
     /// 是否在回到前台 / 耳机重新可用时自动连接。默认开启，保存在 UserDefaults。
@@ -115,12 +111,12 @@ final class SonyHeadphoneController {
     @ObservationIgnored private var bridge: StreamEventBridge?
     @ObservationIgnored private var parser = MDRFrameParser()
     @ObservationIgnored private var txBuffer = Data()
-    @ObservationIgnored private var openedStreams = 0
-    @ObservationIgnored private var handshakeSent = false
+    @ObservationIgnored private var connectionTimeout: Task<Void, Never>?
+    @ObservationIgnored private var eqConfirmation: Task<Void, Never>?
     @ObservationIgnored private var nextSeq: UInt8 = 0
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
-    @ObservationIgnored private var manualDisconnect = false
+    private(set) var manualDisconnect = false
     @ObservationIgnored private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private var isAccessoryManagerRegistered = false
 
@@ -232,7 +228,6 @@ final class SonyHeadphoneController {
     func connect(_ info: AccessoryInfo) {
         manualDisconnect = false
         cancelAutoReconnect()
-        rememberPreferred(info)
         _ = openSession(info, automatic: false)
     }
 
@@ -252,21 +247,20 @@ final class SonyHeadphoneController {
         UserDefaults.standard.set(enabled, forKey: DefaultsKey.autoConnect)
         if enabled {
             guard !state.isConnected, !manualDisconnect else { return }
-            restartAutoReconnect(reason: "已开启自动连接")
-        } else {
+            scheduleAutoReconnect(reason: "已开启自动连接")
+        } else if isAutoReconnecting {
             cancelAutoReconnect()
-            if !state.isConnected {
-                if case .connecting = state { state = .disconnected }
-            }
+            tearDownSession()
+            state = .disconnected
         }
     }
 
-    private func rememberPreferred(_ info: AccessoryInfo) {
-        preferredAccessoryName = info.name
-        preferredAccessoryModel = info.modelNumber
+    private func rememberPreferred() {
+        preferredAccessoryName = connectedName
+        preferredAccessoryModel = connectedModelNumber
         let defaults = UserDefaults.standard
-        defaults.set(info.name, forKey: DefaultsKey.preferredName)
-        defaults.set(info.modelNumber, forKey: DefaultsKey.preferredModel)
+        defaults.set(connectedName, forKey: DefaultsKey.preferredName)
+        defaults.set(connectedModelNumber, forKey: DefaultsKey.preferredModel)
     }
 
     /// 打开控制会话。返回是否成功创建 EASession 并开始打开流。
@@ -298,17 +292,6 @@ final class SonyHeadphoneController {
         connectedModelNumber = info.modelNumber
         modelName = info.modelNumber
         firmwareVersion = info.firmware
-        protocolVersion = ""
-        battery = nil
-        noise = nil
-        eqPresets = []
-        eqPresetId = nil
-        eqAvailable = nil
-        eqResponded = false
-        parser.reset()
-        txBuffer.removeAll()
-        openedStreams = 0
-        handshakeSent = false
         nextSeq = 0
         state = .connecting
         appendLog("\(automatic ? "自动连接" : "打开会话")：\(info.name) · \(protocolString)")
@@ -323,12 +306,23 @@ final class SonyHeadphoneController {
         output.delegate = bridge
         input.schedule(in: RunLoop.main, forMode: .default)
         output.schedule(in: RunLoop.main, forMode: .default)
+        connectionTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            guard let self, self.state == .connecting else { return }
+            self.handleDisconnect(reason: self.handshake.awaitingReply
+                                  ? "耳机未响应握手，请退出 Sound Connect 后重试"
+                                  : "打开控制通道超时")
+        }
         input.open()
         output.open()
         return true
     }
 
     private func tearDownSession() {
+        connectionTimeout?.cancel()
+        connectionTimeout = nil
+        eqConfirmation?.cancel()
+        eqConfirmation = nil
         if let input = inputStream {
             input.delegate = nil
             input.close()
@@ -345,8 +339,7 @@ final class SonyHeadphoneController {
         session = nil
         parser.reset()
         txBuffer.removeAll()
-        openedStreams = 0
-        handshakeSent = false
+        handshake = MDRHandshake()
         connectedName = ""
         connectedModelNumber = ""
         modelName = ""
@@ -354,10 +347,7 @@ final class SonyHeadphoneController {
         protocolVersion = ""
         battery = nil
         noise = nil
-        eqPresets = []
-        eqPresetId = nil
-        eqAvailable = nil
-        eqResponded = false
+        equalizer = HeadphoneEqualizer()
     }
 
     // MARK: - 前后台与自动重连
@@ -366,11 +356,10 @@ final class SonyHeadphoneController {
     func handleForeground() {
         endBackgroundTaskIfNeeded()
         refreshAccessories()
-        guard autoConnect, !manualDisconnect else { return }
         if state.isConnected {
             refreshStatus()
         } else {
-            restartAutoReconnect(reason: "回到前台")
+            scheduleAutoReconnect(reason: "回到前台")
         }
     }
 
@@ -396,87 +385,51 @@ final class SonyHeadphoneController {
         send(MDRMessage.getLeftRightBattery)
         send(MDRMessage.getCradleBattery)
         send(MDRMessage.getNoiseControl)
+        refreshEqualizer()
+        appendLog("刷新耳机状态")
+    }
+
+    func refreshEqualizer() {
+        guard state.isConnected, equalizer.pending == nil else { return }
         send(MDRMessage.getEqCapability)
         send(MDRMessage.getEqStatus)
         send(MDRMessage.getEqParam)
-        appendLog("回到前台，刷新耳机状态")
     }
 
     private func handleAccessoryAvailable() {
-        guard autoConnect, !manualDisconnect, !state.isConnected else { return }
-        restartAutoReconnect(reason: "耳机已连接")
+        scheduleAutoReconnect(reason: "耳机已连接")
     }
 
-    private func restartAutoReconnect(reason: String) {
-        guard autoConnect, !manualDisconnect, reconnectCandidate() != nil else { return }
-        cancelAutoReconnect()
-        scheduleAutoReconnect(reason: reason, force: true)
-    }
-
-    private func scheduleAutoReconnect(reason: String, force: Bool = false) {
-        guard autoConnect, !manualDisconnect else { return }
-        if isAutoReconnecting, reconnectTask != nil, !force { return }
-        if isAutoReconnecting, reconnectTask != nil, force { cancelAutoReconnect() }
-        guard reconnectTask == nil else { return }
-        isAutoReconnecting = true
-        reconnectAttempt = 0
-        lastDisconnectReason = reason
-        state = .connecting
+    // 每次只安排一次重试。通道失败或握手超时后由 handleDisconnect 安排下一次。
+    private func scheduleAutoReconnect(reason: String) {
+        guard autoConnect, !manualDisconnect, !state.isConnected, session == nil,
+              reconnectTask == nil, reconnectCandidate() != nil else { return }
         let policy = AutoReconnectPolicy()
+        lastDisconnectReason = reason
+        guard reconnectAttempt < policy.maxAttempts else {
+            cancelAutoReconnect()
+            state = .failed("自动重连已停止：\(reason)")
+            appendLog("自动重连停止：已尝试 \(policy.maxAttempts) 次")
+            return
+        }
+        isAutoReconnecting = true
+        reconnectAttempt += 1
+        state = .connecting
+        let delay = policy.delay(forAttempt: reconnectAttempt)
+        appendLog("自动重连第 \(reconnectAttempt) 次（等待 \(Int(delay)) 秒）")
         reconnectTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             guard let self else { return }
-            var lastReason = reason
-            while !Task.isCancelled {
-                guard self.autoConnect, !self.manualDisconnect else { break }
-                if self.state.isConnected { break }
-                let attempt = self.reconnectAttempt + 1
-                if attempt > policy.maxAttempts {
-                    self.isAutoReconnecting = false
-                    self.reconnectTask = nil
-                    self.lastDisconnectReason = lastReason
-                    self.state = .failed("自动重连已停止：\(lastReason)")
-                    self.appendLog("自动重连停止：已尝试 \(policy.maxAttempts) 次")
-                    return
-                }
-                self.reconnectAttempt = attempt
-                self.state = .connecting
-                self.appendLog("自动重连第 \(attempt) 次（等待 \(Int(policy.delay(forAttempt: attempt))) 秒）")
-                try? await Task.sleep(nanoseconds: UInt64(policy.delay(forAttempt: attempt) * 1_000_000_000))
-                if Task.isCancelled { break }
-                self.refreshAccessories()
-                guard let info = self.reconnectCandidate() else {
-                    // 耳机已不在系统已连接配件里，停止轮询，等 EAAccessoryDidConnect 通知再连。
-                    self.isAutoReconnecting = false
-                    self.reconnectTask = nil
-                    self.reconnectAttempt = 0
-                    self.lastDisconnectReason = "未发现已连接的耳机"
-                    self.state = .disconnected
-                    self.appendLog("自动重连暂停：耳机未连接")
-                    return
-                }
-                let opened = self.openSession(info, automatic: true)
-                if opened {
-                    let deadline = Date().addingTimeInterval(5)
-                    while Date() < deadline {
-                        if self.state.isConnected { break }
-                        if self.session == nil { break }
-                        try? await Task.sleep(nanoseconds: 200_000_000)
-                        if Task.isCancelled { break }
-                    }
-                    if self.state.isConnected {
-                        self.isAutoReconnecting = false
-                        self.reconnectAttempt = 0
-                        self.reconnectTask = nil
-                        self.lastDisconnectReason = ""
-                        self.appendLog("自动重连成功")
-                        return
-                    }
-                    if self.session != nil { self.tearDownSession() }
-                    lastReason = "会话未完成握手"
-                } else {
-                    lastReason = "无法打开控制会话（可能被 Sound Connect 占用）"
-                }
-                self.lastDisconnectReason = lastReason
+            self.reconnectTask = nil
+            self.refreshAccessories()
+            guard let info = self.reconnectCandidate() else {
+                self.cancelAutoReconnect()
+                self.state = .disconnected
+                self.appendLog("自动重连暂停：耳机未连接")
+                return
+            }
+            if !self.openSession(info, automatic: true) {
+                self.scheduleAutoReconnect(reason: "无法打开控制会话，请退出 Sound Connect 后重试")
             }
         }
     }
@@ -515,13 +468,21 @@ final class SonyHeadphoneController {
         noise = MDRNoiseState(isOn: true, mode: .ambient, ambientLevel: clamped, voiceFocus: current.voiceFocus)
     }
 
-    /// 选择均衡器预设。耳机最终会通过 NTFY 回传预设，界面以回传值为准。
     func setEqPreset(_ presetId: UInt8) {
-        guard state.isConnected else { return }
-        eqPresetId = presetId
-        appendLog("设置均衡器：\(MDREqPreset.localizedName(id: presetId, fallback: ""))")
+        guard state.isConnected, equalizer.request(presetId) else { return }
+        appendLog("请求切换均衡器：\(equalizer.name(for: presetId))")
+        eqConfirmation?.cancel()
+        // 优先等耳机推送，未收到再主动查询一次。超时不重发写入命令。
+        eqConfirmation = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+            guard self?.equalizer.pending == presetId else { return }
+            self?.send(MDRMessage.getEqParam)
+            do { try await Task.sleep(for: .milliseconds(2250)) } catch { return }
+            guard let self, self.equalizer.pending == presetId else { return }
+            self.equalizer.expireRequest()
+            self.appendLog("耳机未确认均衡器切换")
+        }
         send(MDRMessage.setEqPreset(presetId))
-        send(MDRMessage.getEqParam)
     }
 
     func setVoiceFocus(_ enabled: Bool) {
@@ -539,15 +500,10 @@ final class SonyHeadphoneController {
 
     private func handleStreamEvent(_ streamID: ObjectIdentifier, event: Stream.Event) {
         let isInput = inputStream.map { ObjectIdentifier($0) } == streamID
+        guard isInput || outputStream.map({ ObjectIdentifier($0) }) == streamID else { return }
         switch event {
         case .openCompleted:
-            openedStreams |= (isInput ? 1 : 2)
-            if openedStreams == 3, !handshakeSent {
-                handshakeSent = true
-                state = .connected
-                isAutoReconnecting = false
-                reconnectAttempt = 0
-                lastDisconnectReason = ""
+            if handshake.opened(input: isInput) {
                 appendLog("会话已打开，发送握手")
                 send(MDRMessage.getProtocolInfo)
             }
@@ -569,31 +525,27 @@ final class SonyHeadphoneController {
         guard session != nil || inputStream != nil || outputStream != nil else { return }
         appendLog(reason)
         lastDisconnectReason = reason
-        let wasManual = manualDisconnect
         tearDownSession()
-        if wasManual {
+        if manualDisconnect || reconnectCandidate() == nil {
+            cancelAutoReconnect()
             state = .disconnected
-        } else if reconnectCandidate() != nil {
-            state = .failed(reason)
-            // 自动重连进行中时，让当前重试循环继续处理，不重置尝试次数。
-            if !isAutoReconnecting {
-                scheduleAutoReconnect(reason: reason)
-            }
         } else {
-            // 耳机已断开（例如关机或离开蓝牙范围）：等它重新连接时由系统通知触发自动连接。
-            state = .disconnected
-            appendLog("耳机已不可用，等待重新连接")
+            state = .failed(reason)
+            scheduleAutoReconnect(reason: reason)
         }
     }
 
     private func readAvailable() {
         guard let input = inputStream else { return }
         var buffer = [UInt8](repeating: 0, count: 1024)
-        while input.hasBytesAvailable {
+        while inputStream === input, input.hasBytesAvailable {
             let count = input.read(&buffer, maxLength: buffer.count)
             if count > 0 {
                 let frames = parser.append(Data(buffer[0..<count]))
-                for frame in frames { handle(frame) }
+                for frame in frames {
+                    guard inputStream === input else { return }
+                    handle(frame)
+                }
             } else if count < 0 {
                 handleDisconnect(reason: "读取失败：\(input.streamError?.localizedDescription ?? "未知错误")")
                 return
@@ -604,32 +556,29 @@ final class SonyHeadphoneController {
     }
 
     private func handle(_ frame: MDRFrame) {
-        guard !frame.isAck else { return }
-        let isData = frame.type == MDRFrameCodec.DataType.dataMDR.rawValue
-            || frame.type == MDRFrameCodec.DataType.dataMDRNo2.rawValue
-        if isData {
-            // 对收到的每个数据帧回 ACK，序列号取反。
-            enqueue(MDRFrameCodec.encode(type: MDRFrameCodec.DataType.ack.rawValue,
-                                         seq: 1 - frame.seq, payload: []))
-        }
-        guard let command = frame.payload.first else { return }
-        switch command {
-        case 0x01:
-            if let version = MDRMessage.parseProtocolInfo(frame.payload) {
-                protocolVersion = version
-                appendLog("协议版本 \(version)")
-            }
+        guard frame.type == MDRFrameCodec.DataType.dataMDR.rawValue
+                || frame.type == MDRFrameCodec.DataType.dataMDRNo2.rawValue else { return }
+        enqueue(MDRFrameCodec.encode(type: MDRFrameCodec.DataType.ack.rawValue,
+                                     seq: 1 - frame.seq, payload: []))
+        guard session != nil, let command = frame.payload.first else { return }
+        if !state.isConnected {
+            guard let version = handshake.accept(frame.payload) else { return }
+            connectionTimeout?.cancel()
+            connectionTimeout = nil
+            protocolVersion = version
+            state = .connected
+            rememberPreferred()
+            cancelAutoReconnect()
+            lastDisconnectReason = ""
+            appendLog("握手成功，协议版本 \(version)")
             send(MDRMessage.getCapabilityInfo)
             send(MDRMessage.getDeviceInfo(0x01))
             send(MDRMessage.getDeviceInfo(0x02))
             send(MDRMessage.getDeviceInfo(0x03))
-            send(MDRMessage.getBattery)
-            send(MDRMessage.getLeftRightBattery)
-            send(MDRMessage.getCradleBattery)
-            send(MDRMessage.getNoiseControl)
-            send(MDRMessage.getEqCapability)
-            send(MDRMessage.getEqStatus)
-            send(MDRMessage.getEqParam)
+            refreshStatus()
+            return
+        }
+        switch command {
         case 0x05:
             if let info = MDRMessage.parseDeviceInfo(frame.payload) {
                 switch info.type {
@@ -665,20 +614,17 @@ final class SonyHeadphoneController {
             }
         case 0x51:
             if let capability = MDRMessage.parseEqCapability(frame.payload) {
-                eqResponded = true
-                eqPresets = capability.presets
+                equalizer.updatePresets(capability.presets)
                 appendLog("均衡器：\(capability.presets.count) 个预设 · \(capability.band) 段")
             }
         case 0x53, 0x55:
             if let available = MDRMessage.parseEqStatus(frame.payload) {
-                eqResponded = true
-                eqAvailable = available
+                equalizer.updateAvailability(available)
             }
         case 0x57, 0x59:
             if let param = MDRMessage.parseEqParam(frame.payload) {
-                eqResponded = true
-                eqPresetId = param.presetId
-                appendLog("均衡器预设：\(MDREqPreset.localizedName(id: param.presetId, fallback: ""))")
+                equalizer.receive(param.presetId)
+                appendLog("均衡器预设：\(equalizer.name(for: param.presetId))")
             }
         default:
             break
@@ -688,6 +634,7 @@ final class SonyHeadphoneController {
     // MARK: - 发送
 
     private func send(_ payload: [UInt8]) {
+        guard session != nil else { return }
         let frame = MDRFrameCodec.encode(type: MDRFrameCodec.DataType.dataMDR.rawValue,
                                          seq: nextSeq, payload: payload)
         nextSeq = 1 - nextSeq
@@ -701,13 +648,16 @@ final class SonyHeadphoneController {
 
     private func flush() {
         guard let output = outputStream, output.hasSpaceAvailable else { return }
-        while !txBuffer.isEmpty {
+        while !txBuffer.isEmpty && output.hasSpaceAvailable {
             let written = txBuffer.withUnsafeBytes { raw -> Int in
                 guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
                 return output.write(base, maxLength: min(txBuffer.count, 2048))
             }
             if written > 0 {
                 txBuffer.removeFirst(written)
+            } else if written < 0 {
+                handleDisconnect(reason: "写入失败：\(output.streamError?.localizedDescription ?? "未知错误")")
+                return
             } else {
                 break
             }

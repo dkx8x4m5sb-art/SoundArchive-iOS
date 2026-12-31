@@ -30,12 +30,9 @@ struct HeadphoneHomeView: View {
         .navigationTitle(controller.displayName)
         .navigationBarTitleDisplayMode(.large)
         .refreshable {
-            controller.refreshAccessories()
             controller.handleForeground()
-            controller.refreshStatus()
         }
         .onAppear {
-            controller.refreshAccessories()
             controller.handleForeground()
         }
     }
@@ -102,6 +99,7 @@ struct HeadphoneHomeView: View {
             if !controller.protocolVersion.isEmpty { parts.append("协议 \(controller.protocolVersion)") }
             return parts.isEmpty ? "控制会话已打开" : parts.joined(separator: " · ")
         case .connecting:
+            if controller.handshake.awaitingReply { return "正在等待耳机确认控制协议" }
             if controller.isAutoReconnecting {
                 let reason = controller.lastDisconnectReason
                 let detail = reason.isEmpty ? "等待耳机可用" : reason
@@ -111,6 +109,7 @@ struct HeadphoneHomeView: View {
         case .failed(let message):
             return message
         case .disconnected:
+            if controller.manualDisconnect { return "已手动断开，点下方「连接」可恢复控制" }
             return controller.autoConnect
                 ? "打开耳机后将自动连接，也可以手动连接"
                 : "自动连接已关闭，可在下方手动连接"
@@ -176,7 +175,11 @@ struct HeadphoneHomeView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if controller.state.isConnected {
+            if controller.state == .connecting {
+                Divider()
+                Button("取消连接", role: .cancel) { controller.disconnect() }
+                    .font(.subheadline)
+            } else if controller.state.isConnected {
                 Divider()
                 HStack(spacing: 12) {
                     Button {
@@ -296,60 +299,94 @@ private struct NoiseControlCard: View {
 
 private struct EqualizerCard: View {
     @State private var controller = SonyHeadphoneController.shared
+    @State private var refreshID = 0
     @State private var waitedForResponse = false
+
+    private var eq: HeadphoneEqualizer { controller.equalizer }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("均衡器").font(.headline)
                 Spacer()
-                if let presetID = controller.eqPresetId {
-                    Text(MDREqPreset.localizedName(id: presetID, fallback: ""))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                if let current = eq.current {
+                    Text(eq.name(for: current))
+                        .font(.subheadline).foregroundStyle(.secondary)
                 }
+                Button {
+                    waitedForResponse = false
+                    refreshID += 1
+                    controller.refreshEqualizer()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .frame(width: 36, height: 36)
+                }
+                .disabled(eq.pending != nil)
+                .accessibilityLabel("刷新均衡器")
             }
-            if controller.eqPresets.isEmpty {
-                if controller.eqResponded || waitedForResponse {
-                    Text("当前耳机没有返回均衡器预设，可能不支持均衡器控制。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                } else {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                        Text("正在读取均衡器…").font(.footnote).foregroundStyle(.secondary)
+
+            if !eq.presets.isEmpty {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), spacing: 8)], spacing: 8) {
+                    ForEach(eq.presets) { preset in
+                        presetButton(preset)
                     }
                 }
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(controller.eqPresets) { preset in
-                            let selected = controller.eqPresetId == preset.id
-                            Button {
-                                controller.setEqPreset(preset.id)
-                            } label: {
-                                Text(preset.displayName)
-                                    .font(.subheadline.weight(.medium))
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 8)
-                                    .background(selected ? Color.accentColor : Color.primary.opacity(0.07), in: Capsule())
-                                    .foregroundStyle(selected ? Color.white : Color.primary)
-                            }
-                            .buttonStyle(.plain)
+                .disabled(eq.pending != nil || eq.available == false)
+            }
+
+            Group {
+                if eq.available == false {
+                    Text("耳机当前无法使用均衡器，请稍后刷新。")
+                } else if let pending = eq.pending {
+                    Text("正在切换至「\(eq.name(for: pending))」…")
+                } else if eq.timedOut {
+                    Text("耳机未确认切换，已保留上次读取的状态。请刷新或重试。")
+                        .foregroundStyle(.orange)
+                } else if eq.presets.isEmpty {
+                    if eq.receivedCapability {
+                        Text("耳机未提供可切换的预设。")
+                    } else if waitedForResponse {
+                        Text("未收到预设列表，请刷新重试。部分耳机不支持此功能。")
+                    } else {
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            Text("正在读取预设…")
                         }
                     }
-                    .padding(.vertical, 2)
-                }
-                if controller.eqAvailable == false {
-                    Text("耳机当前报告均衡器不可用。").font(.caption).foregroundStyle(.secondary)
                 }
             }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
         }
         .padding(16)
         .frostedCard(cornerRadius: 22)
-        .task {
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+        .task(id: refreshID) {
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
             waitedForResponse = true
         }
+    }
+
+    private func presetButton(_ preset: MDREqPreset) -> some View {
+        let selected = eq.current == preset.id
+        return Button {
+            controller.setEqPreset(preset.id)
+        } label: {
+            HStack(spacing: 4) {
+                if eq.pending == preset.id {
+                    ProgressView().controlSize(.mini)
+                } else if selected {
+                    Image(systemName: "checkmark").font(.caption.bold())
+                }
+                Text(preset.displayName)
+                    .font(.subheadline.weight(.medium))
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(selected ? Color.accentColor.opacity(0.15) : Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
+            .foregroundStyle(selected ? Color.accentColor : Color.primary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
