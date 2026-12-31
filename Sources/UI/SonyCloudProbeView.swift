@@ -22,27 +22,25 @@ struct SonyCloudProbeView: View {
             }
 
             Section("测试凭据") {
-                if session.isSignedIn {
-                    HStack {
-                        Label(session.accountLabel.isEmpty ? "Sony 账号" : session.accountLabel,
+                if let account = session.currentAccount {
+                    NavigationLink {
+                        SonyAccountManagerView()
+                    } label: {
+                        Label(account.label.isEmpty ? "Sony 账号" : account.label,
                               systemImage: "person.crop.circle.fill")
                             .foregroundStyle(.green)
                             .monospacedDigit()
-                        Spacer()
-                        Button("退出登录", role: .destructive) {
-                            session.signOut()
-                            loginNotice = "已退出 Sony 账号。"
-                        }
-                        .font(.footnote)
                     }
-                    Text("登录状态保存在本机钥匙串，Access Token 过期时自动续期；测试结束后页面内存中的凭据仍会清空。")
+                    Text("已登录 \(session.accounts.count) 个账号，点此切换或退出；登录状态保存在本机钥匙串，Access Token 过期时自动续期。")
                         .font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Button {
-                        showSonyLogin = true
-                    } label: {
-                        Label("登录 Sony 账号（手机号 / 验证码）", systemImage: "person.crop.circle.badge.checkmark")
-                    }
+                }
+                Button {
+                    showSonyLogin = true
+                } label: {
+                    Label(session.accounts.isEmpty
+                          ? "登录 Sony 账号（手机号 / 验证码）"
+                          : "登录其他 Sony 账号（手机号 / 验证码）",
+                          systemImage: "person.crop.circle.badge.checkmark")
                 }
                 if let loginNotice {
                     Text(loginNotice).font(.caption).foregroundStyle(.secondary)

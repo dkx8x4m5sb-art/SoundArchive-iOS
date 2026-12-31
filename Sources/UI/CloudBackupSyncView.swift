@@ -37,34 +37,57 @@ struct CloudBackupSyncView: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
 
-            Section("Sony 账号") {
-                if session.isSignedIn {
-                    HStack(spacing: 12) {
-                        Image(systemName: "person.crop.circle.fill")
-                            .font(.title2)
-                            .foregroundStyle(.green)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(session.accountLabel.isEmpty ? "Sony 账号" : session.accountLabel)
-                                .font(.headline)
-                                .monospacedDigit()
-                            Text("已登录 · 登录状态保存在本机钥匙串")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 8)
-                        Button("退出登录", role: .destructive) { signOut() }
-                            .font(.footnote)
-                    }
-                    .padding(.vertical, 2)
-                } else {
-                    Button {
-                        showLogin = true
+            Section {
+                if let account = session.currentAccount {
+                    NavigationLink {
+                        SonyAccountManagerView()
                     } label: {
-                        Label("登录 Sony 账号（手机号 / 验证码）", systemImage: "person.crop.circle.badge.checkmark")
+                        HStack(spacing: 12) {
+                            Image(systemName: "person.crop.circle.fill")
+                                .font(.title2)
+                                .foregroundStyle(.green)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(account.label.isEmpty ? "Sony 账号" : account.label)
+                                    .font(.headline)
+                                    .monospacedDigit()
+                                Text(session.accounts.count > 1
+                                     ? "已登录 · 共 \(session.accounts.count) 个账号，点此切换"
+                                     : "已登录 · 点此管理账号")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 2)
                     }
-                    Text("登录状态保存在本机钥匙串，Access Token 过期时自动续期；退出登录即清除。不会写入本机档案或日志。")
-                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    HStack(spacing: 12) {
+                        Image(systemName: "person.crop.circle")
+                            .font(.title2)
+                            .foregroundStyle(.secondary)
+                        Text("未登录 Sony 账号")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                 }
+            } header: {
+                Text("当前账号")
+            } footer: {
+                Text("登录状态保存在本机钥匙串，Access Token 过期时自动续期；点上方账号栏可切换或退出账号。")
+            }
+
+            Section {
+                Button {
+                    showLogin = true
+                } label: {
+                    Label(session.accounts.isEmpty
+                          ? "登录 Sony 账号（手机号 / 验证码）"
+                          : "登录其他 Sony 账号（手机号 / 验证码）",
+                          systemImage: "person.crop.circle.badge.checkmark")
+                }
+            } header: {
+                Text("登录入口")
+            } footer: {
+                Text("多个 Sony 账号可同时保留并随时切换；新登录不会顶掉已有账号。登录页为官方页面，令牌不写入本机档案或日志。")
             }
 
             if session.isSignedIn {
@@ -131,7 +154,9 @@ struct CloudBackupSyncView: View {
         .navigationTitle("云端备份同步")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await loadMedias() }
-        .task(id: session.isSignedIn) {
+        .task(id: session.currentAccount?.id) {
+            outcomes = []
+            errorMessage = nil
             if session.isSignedIn {
                 await loadMedias()
             } else {
@@ -260,12 +285,5 @@ struct CloudBackupSyncView: View {
         medias = []
         errorMessage = SonySessionError.expired.localizedDescription
         return true
-    }
-
-    private func signOut() {
-        session.signOut()
-        medias = []
-        outcomes = []
-        errorMessage = nil
     }
 }

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 import Security
@@ -9,7 +10,7 @@ protocol SonySessionStorage {
     func delete()
 }
 
-/// 钥匙串存储：只保存一份 JSON 会话记录，设备解锁后可读，不随备份迁移到其他设备。
+/// 钥匙串存储：保存一份 JSON 会话记录，设备解锁后可读，不随备份迁移到其他设备。
 struct SonyKeychain: SonySessionStorage {
     let service: String
     private let account = "session"
@@ -100,22 +101,50 @@ enum SonySessionError: LocalizedError {
     }
 }
 
-/// Sony 账号会话：在 App 内各页面共享，并保存在本机钥匙串中。
-/// Access Token 过期前会用 Refresh Token 自动续期，避免同步到一半提示未登录。
+/// 一个 Sony 账号的登录会话。`id` 是原始账号标识的哈希，不保存明文手机号。
+struct SonyAccount: Codable, Identifiable, Equatable {
+    let id: String
+    /// 已脱敏的账号名（例如 138****1234），只保存脱敏结果。
+    var label: String
+    var accessToken: String
+    var refreshToken: String
+    var expiresAt: TimeInterval
+}
+
+/// 多账号会话存储：在 App 内各页面共享，并保存在本机钥匙串中。
+/// 支持多个 Sony 账号共存与切换；Access Token 过期前会用 Refresh Token 自动续期。
 @MainActor
 @Observable
 final class SonySessionStore {
     static let shared = SonySessionStore()
 
-    private(set) var accessToken: String = ""
-    private(set) var refreshToken: String = ""
-    private(set) var expiresAt: Date = .distantPast
-    /// 已脱敏的账号名（例如 138****1234），只保存脱敏结果。
-    private(set) var accountLabel: String = ""
+    /// 所有已登录账号（按登录顺序）。
+    private(set) var accounts: [SonyAccount] = []
+    private(set) var activeAccountID: String?
 
-    var isSignedIn: Bool { !accessToken.isEmpty }
+    var currentAccount: SonyAccount? {
+        if let activeAccountID, let account = accounts.first(where: { $0.id == activeAccountID }) {
+            return account
+        }
+        return accounts.first
+    }
 
-    private struct Record: Codable {
+    var isSignedIn: Bool { currentAccount != nil }
+    var accessToken: String { currentAccount?.accessToken ?? "" }
+    var refreshToken: String { currentAccount?.refreshToken ?? "" }
+    var expiresAt: Date {
+        currentAccount.map { Date(timeIntervalSince1970: $0.expiresAt) } ?? .distantPast
+    }
+    /// 当前账号的脱敏名（例如 138****1234）。
+    var accountLabel: String { currentAccount?.label ?? "" }
+
+    private struct StorePayload: Codable {
+        var accounts: [SonyAccount]
+        var activeID: String?
+    }
+
+    /// 旧版单会话格式，用于读取并迁移。
+    private struct LegacyRecord: Codable {
         var accessToken: String
         var refreshToken: String
         var expiresAt: TimeInterval
@@ -133,69 +162,152 @@ final class SonySessionStore {
         load()
     }
 
-    /// 登录成功后保存会话。`account` 可来自登录页输入框，缺失时回退到 Token 内的账号标识。
+    // MARK: - 登录 / 切换
+
+    /// 登录成功后保存会话。相同账号再次登录会更新令牌并切换到该账号；
+    /// 不同账号则新增并共存。`account` 可来自登录页输入框，缺失时回退到 Token 内的账号标识。
     func signIn(response: SonyTokenResponse, account: String?) {
-        accessToken = response.accessToken
-        if let refresh = response.refreshToken, !refresh.isEmpty {
-            refreshToken = refresh
-        }
-        expiresAt = Date().addingTimeInterval(TimeInterval(response.expiresIn ?? 1800))
         let raw = (account ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let identifier = raw.isEmpty ? (SonyTokenClaims.accountIdentifier(fromJWT: response.accessToken) ?? "") : raw
-        accountLabel = SonyAccountMask.mask(identifier)
+        let identifier = raw.isEmpty
+            ? (SonyTokenClaims.accountIdentifier(fromJWT: response.accessToken) ?? "")
+            : raw
+        let id = Self.accountID(for: identifier, fallbackToken: response.accessToken)
+        let label = SonyAccountMask.mask(identifier)
+        let expires = Date().addingTimeInterval(TimeInterval(response.expiresIn ?? 1800)).timeIntervalSince1970
+
+        if let index = accounts.firstIndex(where: { $0.id == id }) {
+            var updated = accounts[index]
+            updated.accessToken = response.accessToken
+            if let refresh = response.refreshToken, !refresh.isEmpty {
+                updated.refreshToken = refresh
+            }
+            if !label.isEmpty { updated.label = label }
+            updated.expiresAt = expires
+            accounts[index] = updated
+        } else {
+            accounts.append(SonyAccount(id: id,
+                                        label: label,
+                                        accessToken: response.accessToken,
+                                        refreshToken: response.refreshToken ?? "",
+                                        expiresAt: expires))
+        }
+        activeAccountID = id
         persist()
     }
 
-    /// 返回可用的 Access Token；接近过期时先用 Refresh Token 续期。
+    /// 切换到已保存的另一个账号。
+    func switchTo(_ accountID: String) {
+        guard accounts.contains(where: { $0.id == accountID }) else { return }
+        activeAccountID = accountID
+        persist()
+    }
+
+    /// 退出指定账号（只删除该账号，其他账号保留）；若删除的是当前账号，自动切到剩余账号。
+    func removeAccount(_ accountID: String) {
+        accounts.removeAll { $0.id == accountID }
+        if activeAccountID == accountID {
+            activeAccountID = accounts.first?.id
+        }
+        if accounts.isEmpty {
+            activeAccountID = nil
+            storage.delete()
+        } else {
+            persist()
+        }
+    }
+
+    /// 退出当前账号。
+    func signOut() {
+        if let id = currentAccount?.id {
+            removeAccount(id)
+        } else {
+            accounts = []
+            activeAccountID = nil
+            storage.delete()
+        }
+    }
+
+    /// 退出全部账号。
+    func signOutAll() {
+        accounts = []
+        activeAccountID = nil
+        storage.delete()
+    }
+
+    // MARK: - 令牌续期
+
+    /// 返回当前账号可用的 Access Token；接近过期时先用 Refresh Token 续期。
     func validAccessToken() async throws -> String {
-        guard !accessToken.isEmpty else { throw SonySessionError.notSignedIn }
-        if expiresAt.timeIntervalSinceNow > 60 { return accessToken }
-        guard !refreshToken.isEmpty else {
-            signOut()
+        guard let current = currentAccount else { throw SonySessionError.notSignedIn }
+        if current.expiresAt > Date().timeIntervalSince1970 + 60 { return current.accessToken }
+        guard !current.refreshToken.isEmpty else {
+            removeAccount(current.id)
             throw SonySessionError.expired
         }
         do {
-            let response = try await client.refresh(refreshToken: refreshToken)
-            accessToken = response.accessToken
-            if let refresh = response.refreshToken, !refresh.isEmpty {
-                refreshToken = refresh
+            let response = try await client.refresh(refreshToken: current.refreshToken)
+            guard let index = accounts.firstIndex(where: { $0.id == current.id }) else {
+                throw SonySessionError.notSignedIn
             }
-            expiresAt = Date().addingTimeInterval(TimeInterval(response.expiresIn ?? 1800))
+            accounts[index].accessToken = response.accessToken
+            if let refresh = response.refreshToken, !refresh.isEmpty {
+                accounts[index].refreshToken = refresh
+            }
+            accounts[index].expiresAt = Date()
+                .addingTimeInterval(TimeInterval(response.expiresIn ?? 1800))
+                .timeIntervalSince1970
             persist()
-            return accessToken
+            return accounts[index].accessToken
         } catch let error as SonyOAuthError {
             if case .httpStatus(let code, _) = error, code == 400 || code == 401 {
-                signOut()
+                removeAccount(current.id)
                 throw SonySessionError.expired
             }
             throw error
         }
     }
 
-    func signOut() {
-        accessToken = ""
-        refreshToken = ""
-        expiresAt = .distantPast
-        accountLabel = ""
-        storage.delete()
+    // MARK: - 持久化
+
+    private static func accountID(for identifier: String, fallbackToken: String) -> String {
+        let seed = identifier.isEmpty ? "token:\(fallbackToken.prefix(64))" : identifier
+        let digest = SHA256.hash(data: Data(seed.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     private func load() {
-        guard let data = storage.load(),
-              let record = try? JSONDecoder().decode(Record.self, from: data),
-              !record.accessToken.isEmpty else { return }
-        accessToken = record.accessToken
-        refreshToken = record.refreshToken
-        expiresAt = Date(timeIntervalSince1970: record.expiresAt)
-        accountLabel = record.accountLabel
+        guard let data = storage.load() else { return }
+        let decoder = JSONDecoder()
+        if let payload = try? decoder.decode(StorePayload.self, from: data) {
+            accounts = payload.accounts.filter { !$0.accessToken.isEmpty }
+            if let activeID = payload.activeID, accounts.contains(where: { $0.id == activeID }) {
+                activeAccountID = activeID
+            } else {
+                activeAccountID = accounts.first?.id
+            }
+            return
+        }
+        // 兼容旧版单会话记录，迁移为一个账号。
+        guard let legacy = try? decoder.decode(LegacyRecord.self, from: data),
+              !legacy.accessToken.isEmpty else { return }
+        let identifier = SonyTokenClaims.accountIdentifier(fromJWT: legacy.accessToken) ?? ""
+        let id = Self.accountID(for: identifier, fallbackToken: legacy.accessToken)
+        accounts = [SonyAccount(id: id,
+                                label: legacy.accountLabel,
+                                accessToken: legacy.accessToken,
+                                refreshToken: legacy.refreshToken,
+                                expiresAt: legacy.expiresAt)]
+        activeAccountID = id
+        persist()
     }
 
     private func persist() {
-        let record = Record(accessToken: accessToken,
-                            refreshToken: refreshToken,
-                            expiresAt: expiresAt.timeIntervalSince1970,
-                            accountLabel: accountLabel)
-        guard let data = try? JSONEncoder().encode(record) else { return }
+        if accounts.isEmpty {
+            storage.delete()
+            return
+        }
+        let payload = StorePayload(accounts: accounts, activeID: activeAccountID ?? accounts.first?.id)
+        guard let data = try? JSONEncoder().encode(payload) else { return }
         storage.save(data)
     }
 }

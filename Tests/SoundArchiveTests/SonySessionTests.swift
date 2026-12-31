@@ -154,6 +154,70 @@ final class SonySessionTests: XCTestCase {
         }
     }
 
+    // MARK: - 多账号共存与切换
+
+    func testMultipleAccountsCoexistAndSwitch() {
+        let storage = MemorySessionStorage()
+        let store = SonySessionStore(storage: storage, config: .cn(clientID: "test-client"))
+        store.signIn(response: SonyTokenResponse(accessToken: "a1", refreshToken: "r1", idToken: nil, tokenType: "Bearer", expiresIn: 1800),
+                     account: "13812345678")
+        store.signIn(response: SonyTokenResponse(accessToken: "b1", refreshToken: "r2", idToken: nil, tokenType: "Bearer", expiresIn: 1800),
+                     account: "13987654321")
+
+        XCTAssertEqual(store.accounts.count, 2)
+        XCTAssertEqual(store.accountLabel, "139****4321")
+        XCTAssertEqual(store.accessToken, "b1")
+
+        // 切回第一个账号
+        let first = store.accounts.first { $0.label == "138****5678" }!
+        store.switchTo(first.id)
+        XCTAssertEqual(store.accountLabel, "138****5678")
+        XCTAssertEqual(store.accessToken, "a1")
+
+        // 重启后两个账号与当前账号都还在
+        let restored = SonySessionStore(storage: storage, config: .cn(clientID: "test-client"))
+        XCTAssertEqual(restored.accounts.count, 2)
+        XCTAssertEqual(restored.accountLabel, "138****5678")
+        XCTAssertEqual(restored.accessToken, "a1")
+
+        // 退出当前账号只删除该账号，另一个保留并自动切过去
+        restored.signOut()
+        XCTAssertEqual(restored.accounts.count, 1)
+        XCTAssertEqual(restored.accountLabel, "139****4321")
+        XCTAssertEqual(restored.accessToken, "b1")
+
+        // 退出最后一个账号后清空存储
+        restored.signOutAll()
+        XCTAssertTrue(restored.accounts.isEmpty)
+        XCTAssertFalse(restored.isSignedIn)
+        XCTAssertNil(storage.data)
+    }
+
+    func testSameAccountReloginUpdatesInsteadOfDuplicating() {
+        let storage = MemorySessionStorage()
+        let store = SonySessionStore(storage: storage, config: .cn(clientID: "test-client"))
+        store.signIn(response: SonyTokenResponse(accessToken: "old", refreshToken: "r-old", idToken: nil, tokenType: "Bearer", expiresIn: 1800),
+                     account: "13812345678")
+        store.signIn(response: SonyTokenResponse(accessToken: "new", refreshToken: "r-new", idToken: nil, tokenType: "Bearer", expiresIn: 1800),
+                     account: "13812345678")
+
+        XCTAssertEqual(store.accounts.count, 1)
+        XCTAssertEqual(store.accessToken, "new")
+        XCTAssertEqual(store.refreshToken, "r-new")
+        XCTAssertEqual(store.accountLabel, "138****5678")
+    }
+
+    func testLegacySingleSessionIsMigrated() {
+        let storage = MemorySessionStorage()
+        let legacy = #"{"accessToken":"old","refreshToken":"refresh-1","expiresAt":9999999999,"accountLabel":"138****5678"}"#
+        storage.data = Data(legacy.utf8)
+        let store = SonySessionStore(storage: storage, config: .cn(clientID: "test-client"))
+        XCTAssertTrue(store.isSignedIn)
+        XCTAssertEqual(store.accounts.count, 1)
+        XCTAssertEqual(store.accountLabel, "138****5678")
+        XCTAssertEqual(store.accessToken, "old")
+    }
+
     // MARK: - 云端错误详情
 
     func testCloudErrorDetailIncludesServerMessage() {
