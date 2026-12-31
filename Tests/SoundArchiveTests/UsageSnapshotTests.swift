@@ -17,7 +17,8 @@ final class UsageSnapshotTests: XCTestCase {
         records.map {
             UsageAnalytics.RecordValue(timestamp: $0.timestamp, deviceID: $0.deviceID,
                                        deviceName: $0.deviceName, category: $0.category,
-                                       metric: $0.metric, value: $0.value)
+                                       metric: $0.metric, value: $0.value,
+                                  payload: $0.metric.hasPrefix("accumulated_") ? $0.payloadJSON : nil)
         }
     }
 
@@ -53,7 +54,7 @@ final class UsageSnapshotTests: XCTestCase {
 
         let pressure = snapshot.metrics.first { $0.id == "accumulated_sound_pressure" }
         XCTAssertEqual(pressure?.recordCount, 2)
-        XCTAssertEqual(pressure?.totalValue ?? 0, 200, accuracy: 0.001)
+        XCTAssertEqual(pressure?.totalValue ?? 0, 100, accuracy: 0.001)
 
         let usageDay = snapshot.metrics.first { $0.id == "usage_day" }
         XCTAssertEqual(usageDay?.recordCount, 1)
@@ -86,7 +87,7 @@ final class UsageSnapshotTests: XCTestCase {
             XCTAssertEqual(lhs.activeDays, rhs.activeDays)
             XCTAssertEqual(lhs.pressureTotal, rhs.pressureTotal, accuracy: 0.001)
             XCTAssertEqual(lhs.pressurePoints, rhs.pressurePoints)
-            XCTAssertEqual(lhs.viewMinutes, rhs.viewMinutes, accuracy: 0.001)
+            XCTAssertEqual(lhs.viewCount, rhs.viewCount, accuracy: 0.001)
         }
     }
 
@@ -104,5 +105,25 @@ final class UsageSnapshotTests: XCTestCase {
         XCTAssertEqual(totals.totalMinutes, 75, accuracy: 0.001)
         XCTAssertEqual(totals.activeDays, 1)
         XCTAssertEqual(totals.lastUsed, base.addingTimeInterval(60 * 60))
+    }
+
+    func testCumulativeCountersResetPerDeviceAndStayOutOfListeningMinutes() throws {
+        var samples = values([
+            record(1, "accumulated_view_time", 40),
+            record(2, "accumulated_view_time", 45),
+            record(3, "accumulated_view_time", 17, device: "B"),
+            record(4, "accumulated_view_time", 3),
+            record(5, "accumulated_view_time", 20)
+        ])
+        for index in samples.indices {
+            samples[index].payload = index == 4 ? #"{"rtc_reset_counter":2}"# : #"{"rtc_reset_counter":1}"#
+        }
+        let snapshot = UsageAnalytics.buildSnapshot(records: samples, devices: [])
+        XCTAssertEqual(snapshot.totalMinutes, 0)
+        let metric = try XCTUnwrap(snapshot.metrics.first)
+        XCTAssertEqual(metric.records.map(\.plotted), [40, 5, 17, 3, 20])
+        XCTAssertEqual(metric.totalValue, 85)
+        XCTAssertFalse(metric.headline.contains("分钟"))
+        XCTAssertEqual(snapshot.summaries.first { $0.id == "A" }?.viewCount, 68)
     }
 }

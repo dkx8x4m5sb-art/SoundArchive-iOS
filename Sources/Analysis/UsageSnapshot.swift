@@ -10,6 +10,16 @@ extension UsageAnalytics {
         let category: String
         let metric: String
         let value: Double
+        var payload: String? = nil
+        var increment: Double? = nil
+        var plotted: Double { increment ?? value }
+
+        var reset: Int? {
+            guard let payload, payload.contains("rtc_reset_counter"),
+                  let row = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { return nil }
+            if let number = row["rtc_reset_counter"] as? NSNumber { return number.intValue }
+            return (row["rtc_reset_counter"] as? String).flatMap(Int.init)
+        }
     }
 
     struct DeviceValue: Sendable, Hashable {
@@ -19,7 +29,7 @@ extension UsageAnalytics {
 
     enum MetricKind: Sendable {
         case minutes
-        case pressure
+        case rawCounter
         case days
     }
 
@@ -38,7 +48,7 @@ extension UsageAnalytics {
         var subtitle: String {
             switch id {
             case "duration": return "共 \(recordCount) 次使用时段"
-            case "accumulated_view_time": return "\(recordCount) 条聆听快照，按分钟换算"
+            case "accumulated_view_time": return "\(recordCount) 条聆听快照，原始计数"
             case "accumulated_sound_pressure": return "\(recordCount) 条快照，原始计数"
             case "usage_day": return "有使用记录的日期"
             case "asc_duration": return "\(recordCount) 次记录"
@@ -49,7 +59,7 @@ extension UsageAnalytics {
         var headline: String {
             switch kind {
             case .minutes: return ArchiveFormat.minutes(totalValue)
-            case .pressure: return ArchiveFormat.compact(totalValue) + " 原始计数"
+            case .rawCounter: return ArchiveFormat.compact(totalValue) + " 原始计数"
             case .days: return "\(recordCount) 天"
             }
         }
@@ -59,7 +69,7 @@ extension UsageAnalytics {
             case "duration":
                 let avg = recordCount > 0 ? totalValue / Double(recordCount) : 0
                 return "平均每次 \(ArchiveFormat.minutes(avg))"
-            case "accumulated_view_time": return "来自 Safe Listening 聆听快照"
+            case "accumulated_view_time": return "计数单位未经确认，不计入使用时长"
             case "accumulated_sound_pressure": return "非分贝值，仅用于相对比较"
             case "usage_day": return "按设备与日期去重"
             case "asc_duration": return "按分钟换算"
@@ -70,7 +80,7 @@ extension UsageAnalytics {
         func format(_ value: Double) -> String {
             switch kind {
             case .minutes: return ArchiveFormat.minutes(value)
-            case .pressure: return ArchiveFormat.compact(value) + " 原始计数"
+            case .rawCounter: return ArchiveFormat.compact(value) + " 原始计数"
             case .days: return "\(Int(value)) 天"
             }
         }
@@ -80,7 +90,7 @@ extension UsageAnalytics {
             case .minutes:
                 if value >= 60 { return "\(Int((value / 60).rounded())) 时" }
                 return "\(Int(value)) 分"
-            case .pressure:
+            case .rawCounter:
                 return ArchiveFormat.compact(value)
             case .days:
                 return "\(Int(value)) 天"
@@ -127,7 +137,8 @@ extension UsageAnalytics {
 
     // MARK: - 设备汇总（值类型，单次遍历）
 
-    static func deviceSummaries(records: [RecordValue], devices: [DeviceValue]) -> [DeviceSummary] {
+    static func deviceSummaries(records: [RecordValue], devices: [DeviceValue],
+                                metrics: [MetricSnapshot]? = nil) -> [DeviceSummary] {
         let valid = records.filter { $0.timestamp > .distantPast }
         let allSessions = sessions(fromValues: valid)
 
@@ -142,42 +153,28 @@ extension UsageAnalytics {
 
         var daysByDevice: [String: Set<Date>] = [:]
         var badges: [String: Int] = [:]
-        var pressureSeen: [String: Set<String>] = [:]
         var pressureTotal: [String: Double] = [:]
         var pressureCount: [String: Int] = [:]
-        var viewSeen: [String: Set<String>] = [:]
         var viewTotal: [String: Double] = [:]
-        var viewCount: [String: Int] = [:]
+        for metric in metrics ?? metricSnapshots(from: valid) where metric.kind == .rawCounter {
+            for sample in metric.records {
+                let id = sample.deviceID
+                deviceIDs.insert(id)
+                if metric.id == "accumulated_sound_pressure" {
+                    pressureTotal[id, default: 0] += sample.plotted
+                    pressureCount[id, default: 0] += 1
+                } else {
+                    viewTotal[id, default: 0] += sample.plotted
+                }
+            }
+        }
         let calendar = Calendar.current
 
         for record in valid {
             let id = record.deviceID
-            if !id.isEmpty {
-                switch record.metric {
-                case "usage_day":
-                    deviceIDs.insert(id)
-                    daysByDevice[id, default: []].insert(calendar.startOfDay(for: record.timestamp))
-                case "accumulated_sound_pressure":
-                    deviceIDs.insert(id)
-                    if record.value > 0 {
-                        let key = "\(Int(record.timestamp.timeIntervalSince1970))|\(Int(record.value.rounded()))"
-                        if pressureSeen[id, default: []].insert(key).inserted {
-                            pressureTotal[id, default: 0] += record.value
-                            pressureCount[id, default: 0] += 1
-                        }
-                    }
-                case "accumulated_view_time":
-                    deviceIDs.insert(id)
-                    if record.value > 0 {
-                        let key = "\(Int(record.timestamp.timeIntervalSince1970))|\(Int(record.value.rounded()))"
-                        if viewSeen[id, default: []].insert(key).inserted {
-                            viewTotal[id, default: 0] += record.value
-                            viewCount[id, default: 0] += 1
-                        }
-                    }
-                default:
-                    break
-                }
+            if !id.isEmpty && record.metric == "usage_day" {
+                deviceIDs.insert(id)
+                daysByDevice[id, default: []].insert(calendar.startOfDay(for: record.timestamp))
             }
             if record.category == "徽章" { badges[id, default: 0] += 1 }
         }
@@ -201,7 +198,7 @@ extension UsageAnalytics {
                 longestMinutes: deviceSessions.map(\.minutes).max() ?? 0,
                 pressureTotal: pressureTotal[id] ?? 0,
                 pressurePoints: pressureCount[id] ?? 0,
-                viewMinutes: viewTotal[id] ?? 0,
+                viewCount: viewTotal[id] ?? 0,
                 badgeCount: badges[id] ?? 0
             )
         }
@@ -213,6 +210,25 @@ extension UsageAnalytics {
 
     // MARK: - 指标快照
 
+    /// 第一个样本作为起点。每台设备独立计数，复位或回落后以新值重新累计。
+    private static func increments(_ records: [RecordValue]) -> [RecordValue] {
+        var last = [String: (value: Double, reset: Int?)]()
+        return records.sorted { $0.timestamp < $1.timestamp }.map { raw in
+            var item = raw
+            let reset = raw.reset
+            let id = raw.deviceID
+            if let previous = last[id], previous.value <= item.value,
+               previous.reset == nil || reset == nil || previous.reset == reset {
+                item.increment = item.value - previous.value
+            } else {
+                item.increment = item.value
+            }
+            last[id] = (item.value, reset)
+            item.payload = nil
+            return item
+        }
+    }
+
     static func metricSnapshots(from records: [RecordValue]) -> [MetricSnapshot] {
         var duration: [RecordValue] = []; var durationSeen = Set<String>()
         var view: [RecordValue] = []; var viewSeen = Set<String>()
@@ -221,22 +237,23 @@ extension UsageAnalytics {
         var asc: [RecordValue] = []; var ascSeen = Set<String>()
         let calendar = Calendar.current
 
-        for record in records where record.timestamp > .distantPast {
+        for record in records where record.timestamp > .distantPast && record.value.isFinite && record.value >= 0 {
             switch record.metric {
             case "duration":
+                guard record.value > 0 && record.value <= 60 * 24 * 366 else { continue }
                 let key = "\(record.deviceID)|\(Int((record.timestamp.timeIntervalSince1970 / 60).rounded()))|\(Int(record.value.rounded()))"
                 if durationSeen.insert(key).inserted { duration.append(record) }
             case "accumulated_view_time":
-                let key = "\(record.deviceID)|\(Int(record.timestamp.timeIntervalSince1970))|\(Int(record.value.rounded()))"
+                let key = "\(record.deviceID)|\(record.timestamp.timeIntervalSince1970)|\(record.value)"
                 if viewSeen.insert(key).inserted { view.append(record) }
             case "accumulated_sound_pressure":
-                let key = "\(record.deviceID)|\(Int(record.timestamp.timeIntervalSince1970))|\(Int(record.value.rounded()))"
+                let key = "\(record.deviceID)|\(record.timestamp.timeIntervalSince1970)|\(record.value)"
                 if pressureSeen.insert(key).inserted { pressure.append(record) }
             case "usage_day":
                 let key = "\(record.deviceID)|\(Int(calendar.startOfDay(for: record.timestamp).timeIntervalSince1970))"
                 if daySeen.insert(key).inserted { days.append(record) }
             case "asc_duration":
-                let key = "\(record.deviceID)|\(Int(record.timestamp.timeIntervalSince1970))|\(Int(record.value.rounded()))"
+                let key = "\(record.deviceID)|\(record.timestamp.timeIntervalSince1970)|\(record.value)"
                 if ascSeen.insert(key).inserted { asc.append(record) }
             default:
                 break
@@ -248,17 +265,17 @@ extension UsageAnalytics {
         if !duration.isEmpty {
             let list = sorted(duration)
             result.append(MetricSnapshot(id: "duration", title: "使用时长", symbol: "clock", kind: .minutes,
-                                         records: list, totalValue: list.reduce(0) { $0 + $1.value }, recordCount: list.count))
+                                         records: list, totalValue: list.reduce(0) { $0 + $1.plotted }, recordCount: list.count))
         }
         if !view.isEmpty {
-            let list = sorted(view)
-            result.append(MetricSnapshot(id: "accumulated_view_time", title: "累计聆听时长", symbol: "headphones", kind: .minutes,
-                                         records: list, totalValue: list.reduce(0) { $0 + $1.value }, recordCount: list.count))
+            let list = increments(view)
+            result.append(MetricSnapshot(id: "accumulated_view_time", title: "聆听快照", symbol: "headphones", kind: .rawCounter,
+                                         records: list, totalValue: list.reduce(0) { $0 + $1.plotted }, recordCount: list.count))
         }
         if !pressure.isEmpty {
-            let list = sorted(pressure)
-            result.append(MetricSnapshot(id: "accumulated_sound_pressure", title: "声音压力", symbol: "waveform", kind: .pressure,
-                                         records: list, totalValue: list.reduce(0) { $0 + $1.value }, recordCount: list.count))
+            let list = increments(pressure)
+            result.append(MetricSnapshot(id: "accumulated_sound_pressure", title: "声音压力", symbol: "waveform", kind: .rawCounter,
+                                         records: list, totalValue: list.reduce(0) { $0 + $1.plotted }, recordCount: list.count))
         }
         if !days.isEmpty {
             let list = sorted(days)
@@ -268,7 +285,7 @@ extension UsageAnalytics {
         if !asc.isEmpty {
             let list = sorted(asc)
             result.append(MetricSnapshot(id: "asc_duration", title: "自适应声音控制", symbol: "waveform.path", kind: .minutes,
-                                         records: list, totalValue: list.reduce(0) { $0 + $1.value }, recordCount: list.count))
+                                         records: list, totalValue: list.reduce(0) { $0 + $1.plotted }, recordCount: list.count))
         }
         return result
     }
@@ -288,7 +305,8 @@ extension UsageAnalytics {
     static func buildSnapshot(records: [RecordValue], devices: [DeviceValue]) -> Snapshot {
         let valid = records.filter { $0.timestamp > .distantPast }
         let allSessions = sessions(fromValues: valid)
-        let summaries = deviceSummaries(records: valid, devices: devices)
+        let metrics = metricSnapshots(from: valid)
+        let summaries = deviceSummaries(records: valid, devices: devices, metrics: metrics)
         return Snapshot(
             totalMinutes: allSessions.reduce(0) { $0 + $1.minutes },
             totalSessions: allSessions.count,
@@ -296,7 +314,7 @@ extension UsageAnalytics {
             activeDeviceCount: summaries.filter { $0.sessionCount > 0 || $0.activeDays > 0 }.count,
             sessions: allSessions,
             summaries: summaries,
-            metrics: metricSnapshots(from: valid),
+            metrics: metrics,
             daily30: dailyMinutes(allSessions, days: 30),
             monthly: monthlyMinutes(allSessions),
             weekday: weekdayMinutes(allSessions)

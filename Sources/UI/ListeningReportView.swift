@@ -8,7 +8,7 @@ struct ListeningReportView: View {
     @State private var offset = 0
     @State private var report: ListeningReport?
 
-    private struct Selection: Equatable, Sendable {
+    private struct Selection: Hashable, Sendable {
         var device: String?
         var range: ListeningReport.Range
         var offset: Int
@@ -64,6 +64,21 @@ struct ListeningReportView: View {
                 }.padding(.vertical, -8)
                 ListeningTrend(report: report)
                     .id(selection)
+                if !report.recent.isEmpty {
+                    Divider()
+                    DisclosureGroup("最近的使用时段") {
+                        ForEach(report.recent) { session in
+                            VStack(alignment: .leading, spacing: 4) {
+                                let model = snapshot.summaries.first { $0.id == session.deviceID }?.name ?? SonyModel.name(session.deviceName)
+                                Text(model).font(.subheadline.weight(.medium))
+                                LabeledContent(ArchiveFormat.dayTime(session.start), value: ArchiveFormat.minutes(session.minutes))
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 5)
+                        }
+                    }.font(.subheadline)
+                }
             } else {
                 ProgressView().frame(height: 230)
             }
@@ -77,10 +92,13 @@ struct ListeningReportView: View {
             let items = snapshot.sessions
             let result = await Task.detached(priority: .userInitiated) {
                 let calendar = Calendar.current
-                let last = items.last { filter.device == nil || $0.deviceID == filter.device }
                 // 截止到数据中最后的使用日期，不把旧备份误标为“本周”。
-                let anchor = last.map { $0.start.addingTimeInterval(max(0, $0.minutes * 60 - 0.001)) } ?? Date.now
-                let end = calendar.date(byAdding: filter.range.unit, value: filter.range.count * filter.offset, to: anchor) ?? anchor
+                let anchor = items.lazy.filter { filter.device == nil || $0.deviceID == filter.device }
+                    .map { $0.start.addingTimeInterval(max(0, $0.minutes * 60 - 0.001)) }.max() ?? Date.now
+                var end = calendar.date(byAdding: filter.range.unit, value: filter.range.count * filter.offset, to: anchor) ?? anchor
+                if filter.range == .year && filter.offset < 0, let month = calendar.dateInterval(of: .month, for: end) {
+                    end = month.end.addingTimeInterval(-1)
+                }
                 return ListeningReport(sessions: items, range: filter.range, endingAt: end, deviceID: filter.device)
             }.value
             if !Task.isCancelled { report = result }

@@ -24,8 +24,8 @@ enum UsageAnalytics {
         /// 声音压力原始计数累计（非分贝值，仅用于相对比较）。
         let pressureTotal: Double
         let pressurePoints: Int
-        /// 聆听快照累计，按分钟换算。
-        let viewMinutes: Double
+        /// 聆听快照累计，保留原始单位。
+        let viewCount: Double
         let badgeCount: Int
 
         var avgText: String { sessionCount > 0 ? ArchiveFormat.minutes(avgMinutes) : "—" }
@@ -58,7 +58,8 @@ enum UsageAnalytics {
 
     private static func values(_ records: [ArchiveRecord]) -> [RecordValue] {
         records.map { RecordValue(timestamp: $0.timestamp, deviceID: $0.deviceID, deviceName: $0.deviceName,
-                                  category: $0.category, metric: $0.metric, value: $0.value) }
+                                  category: $0.category, metric: $0.metric, value: $0.value,
+                                  payload: $0.metric.hasPrefix("accumulated_") ? $0.payloadJSON : nil) }
     }
 
     static func deviceSummaries(records: [ArchiveRecord], devices: [ArchiveDevice]) -> [DeviceSummary] {

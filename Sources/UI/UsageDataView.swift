@@ -74,7 +74,8 @@ struct UsageDataView: View {
             .map {
                 UsageAnalytics.RecordValue(timestamp: $0.timestamp, deviceID: $0.deviceID,
                                            deviceName: $0.deviceName, category: $0.category,
-                                           metric: $0.metric, value: $0.value)
+                                           metric: $0.metric, value: $0.value,
+                                  payload: $0.metric.hasPrefix("accumulated_") ? $0.payloadJSON : nil)
             }
         let deviceValues = devices.map { UsageAnalytics.DeviceValue(id: $0.deviceID, name: $0.name) }
         let result = await Task.detached(priority: .userInitiated) {
@@ -397,7 +398,7 @@ private struct MetricTimelineView: View {
     private var points: [Point] {
         let calendar = Calendar.current
         return Dictionary(grouping: selectedRecords) { calendar.startOfDay(for: $0.timestamp) }
-            .map { Point(id: $0.key, date: $0.key, value: $0.value.reduce(0) { $0 + $1.value }) }
+            .map { Point(id: $0.key, date: $0.key, value: $0.value.reduce(0) { $0 + $1.plotted }) }
             .sorted { $0.date < $1.date }
     }
 
@@ -426,7 +427,11 @@ private struct MetricTimelineView: View {
                     statBox("日均", value: points.isEmpty ? "—" : metric.format(total / Double(points.count)))
                 }
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("时间线").font(.headline)
+                    Text(metric.kind == .rawCounter ? "每日增量" : "时间线").font(.headline)
+                    if metric.kind == .rawCounter {
+                        Text("按设备计算相邻快照差值。初次记录、计数复位或下降时从当前值起算。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     if points.isEmpty {
                         ContentUnavailableView("该时间范围没有数据", systemImage: "chart.xyaxis.line")
                     } else {
@@ -640,8 +645,8 @@ private struct DeviceDetailView: View {
                     if summary.pressurePoints > 0 {
                         LabeledContent("声音快照", value: "\(summary.pressurePoints) 条")
                     }
-                    LabeledContent("聆听时长", value: summary.viewMinutes > 0
-                                   ? ArchiveFormat.minutes(summary.viewMinutes) : "暂无")
+                    LabeledContent("聆听快照", value: summary.viewCount > 0
+                                   ? ArchiveFormat.compact(summary.viewCount) + " 原始计数" : "暂无")
                     if summary.badgeCount > 0 {
                         LabeledContent("徽章记录", value: "\(summary.badgeCount) 条")
                     }
