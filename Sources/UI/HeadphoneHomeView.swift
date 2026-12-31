@@ -1,16 +1,12 @@
 import SwiftUI
 import SwiftData
 
-/// 首页：以当前耳机名称作为主标题，展示连接状态、自动连接、电量与降噪控制；
+/// 首页：以当前耳机型号作为主标题，展示连接状态、自动连接、降噪控制与电量；
 /// 耳机下方展示使用数据摘要，点击进入二级页面「使用数据」。
 struct HeadphoneHomeView: View {
     let onOpenUsage: () -> Void
 
-    @Query(sort: \ArchiveRecord.timestamp, order: .reverse) private var records: [ArchiveRecord]
-    @Query(sort: \ArchiveDevice.name) private var devices: [ArchiveDevice]
     @State private var controller = SonyHeadphoneController.shared
-    @State private var ambientDraft: Double = 10
-    @State private var ambientEditing = false
     @State private var showDiagnostics = false
 
     var body: some View {
@@ -18,12 +14,12 @@ struct HeadphoneHomeView: View {
             VStack(alignment: .leading, spacing: 16) {
                 connectionCard
                 if controller.state.isConnected {
-                    noiseCard
-                    batteryCard
+                    NoiseControlCard()
+                    BatteryCard()
                 } else {
                     accessoriesCard
                 }
-                usageCard
+                HomeUsageCard(onOpenUsage: onOpenUsage)
                 diagnosticsCard
             }
             .padding(.horizontal, 18)
@@ -40,10 +36,6 @@ struct HeadphoneHomeView: View {
         .onAppear {
             controller.refreshAccessories()
             controller.handleForeground()
-            if let noise = controller.noise { ambientDraft = Double(noise.ambientLevel) }
-        }
-        .onChange(of: controller.noise) { _, newValue in
-            if let newValue, !ambientEditing { ambientDraft = Double(newValue.ambientLevel) }
         }
     }
 
@@ -80,7 +72,6 @@ struct HeadphoneHomeView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .tint(.green)
         }
         .padding(16)
         .frostedCard(cornerRadius: 22)
@@ -121,7 +112,8 @@ struct HeadphoneHomeView: View {
 
     private var statusSubtitle: String {
         var parts: [String] = []
-        if !controller.modelName.isEmpty { parts.append(controller.modelName) }
+        let model = controller.connectedModelNumber.isEmpty ? controller.modelName : controller.connectedModelNumber
+        if !model.isEmpty { parts.append(model) }
         if !controller.firmwareVersion.isEmpty { parts.append("固件 \(controller.firmwareVersion)") }
         if !controller.protocolVersion.isEmpty { parts.append("协议 \(controller.protocolVersion)") }
         return parts.isEmpty ? "控制会话已打开" : parts.joined(separator: " · ")
@@ -149,9 +141,10 @@ struct HeadphoneHomeView: View {
                 ForEach(Array(controller.accessories.enumerated()), id: \.element.id) { index, info in
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(info.name).font(.subheadline.weight(.semibold))
+                            Text(info.modelNumber.isEmpty ? info.name : info.modelNumber)
+                                .font(.subheadline.weight(.semibold))
                             Text(info.supportsMDR
-                                 ? "\(info.modelNumber.isEmpty ? "Sony 耳机" : info.modelNumber) · 支持控制协议"
+                                 ? "\(info.name) · 支持控制协议"
                                  : "未声明 Sony 控制协议，无法控制")
                                 .font(.caption)
                                 .foregroundStyle(info.supportsMDR ? Color.secondary : Color.orange)
@@ -171,220 +164,6 @@ struct HeadphoneHomeView: View {
         }
         .padding(16)
         .frostedCard(cornerRadius: 22)
-    }
-
-    // MARK: - 降噪控制
-
-    private var noiseCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("降噪控制").font(.headline)
-            if let noise = controller.noise {
-                Picker("模式", selection: noiseModeBinding) {
-                    ForEach(MDRNoiseMode.allCases) { mode in
-                        Text(mode.title).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                if noise.mode == .ambient {
-                    Divider()
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("环境声等级").font(.subheadline)
-                            Spacer()
-                            Text("\(Int(ambientDraft)) / 20")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                        Slider(value: $ambientDraft, in: 0...20, step: 1) { editing in
-                            if editing {
-                                ambientEditing = true
-                            } else {
-                                ambientEditing = false
-                                controller.setAmbientLevel(Int(ambientDraft))
-                            }
-                        }
-                    }
-                    Divider()
-                    Toggle("关注语音", isOn: Binding(
-                        get: { noise.voiceFocus },
-                        set: { controller.setVoiceFocus($0) }
-                    ))
-                    .font(.subheadline)
-                }
-            } else {
-                HStack(spacing: 8) {
-                    ProgressView()
-                    Text("正在读取耳机状态…").font(.footnote).foregroundStyle(.secondary)
-                }
-            }
-        }
-        .padding(16)
-        .frostedCard(cornerRadius: 22)
-    }
-
-    private var noiseModeBinding: Binding<MDRNoiseMode> {
-        Binding(
-            get: { controller.noise?.mode ?? .off },
-            set: { controller.setNoiseMode($0) }
-        )
-    }
-
-    // MARK: - 电量
-
-    private var batteryCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("电量").font(.headline)
-            if let battery = controller.battery, hasAnyBattery(battery) {
-                if let single = battery.singleLevel,
-                   battery.leftLevel == nil, battery.rightLevel == nil {
-                    batteryRow(title: "电量", level: single, charging: battery.singleCharging)
-                } else {
-                    if let single = battery.singleLevel {
-                        batteryRow(title: "电量", level: single, charging: battery.singleCharging)
-                    }
-                    if let left = battery.leftLevel {
-                        batteryRow(title: "左耳", level: left, charging: battery.leftCharging)
-                    }
-                    if let right = battery.rightLevel {
-                        batteryRow(title: "右耳", level: right, charging: battery.rightCharging)
-                    }
-                    if let caseLevel = battery.caseLevel {
-                        batteryRow(title: "充电盒", level: caseLevel, charging: .notCharging)
-                    }
-                }
-            } else {
-                HStack(spacing: 8) {
-                    ProgressView()
-                    Text("正在读取电量…").font(.footnote).foregroundStyle(.secondary)
-                }
-            }
-        }
-        .padding(16)
-        .frostedCard(cornerRadius: 22)
-    }
-
-    private func hasAnyBattery(_ battery: MDRBatteryState) -> Bool {
-        battery.singleLevel != nil || battery.leftLevel != nil
-            || battery.rightLevel != nil || battery.caseLevel != nil
-    }
-
-    private func batteryRow(title: String, level: Int, charging: MDRBatteryState.Charging) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                Text(title).font(.subheadline)
-                if charging == .charging || charging == .charged {
-                    Image(systemName: charging.symbolName)
-                        .font(.caption)
-                        .foregroundStyle(.green)
-                }
-                Spacer()
-                Text("\(level)%").font(.subheadline.weight(.semibold).monospacedDigit())
-            }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.08))
-                    Capsule()
-                        .fill(level <= 20 ? Color.red : Color.green)
-                        .frame(width: max(4, geo.size.width * CGFloat(max(0, min(100, level))) / 100))
-                }
-            }
-            .frame(height: 6)
-        }
-    }
-
-    // MARK: - 使用数据（首页下方摘要）
-
-    private var validRecords: [ArchiveRecord] {
-        records.filter { $0.timestamp > .distantPast }
-    }
-
-    private var sessionList: [UsageAnalytics.Session] {
-        UsageAnalytics.sessions(from: validRecords)
-    }
-
-    private var totalMinutes: Double {
-        sessionList.reduce(0) { $0 + $1.minutes }
-    }
-
-    private var totalSessions: Int { sessionList.count }
-
-    private var totalActiveDays: Int {
-        UsageAnalytics.deviceSummaries(records: validRecords, devices: devices)
-            .reduce(0) { $0 + $1.activeDays }
-    }
-
-    private var usageCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("使用数据").font(.headline)
-                Spacer()
-                if !sessionList.isEmpty {
-                    Button {
-                        onOpenUsage()
-                    } label: {
-                        Text("全部数据").font(.caption.weight(.medium))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                }
-            }
-            if sessionList.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("尚未导入耳机使用数据").font(.subheadline.weight(.medium))
-                    Text("导入 Sound Connect 数据包或同步云端备份后，这里会显示累计使用情况。")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("累计使用时长").font(.caption).foregroundStyle(.secondary)
-                    Text(ArchiveFormat.minutes(totalMinutes))
-                        .font(.system(size: 32, weight: .semibold, design: .rounded))
-                        .contentTransition(.numericText())
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
-                }
-                HStack(spacing: 0) {
-                    usageStat("使用次数", value: "\(totalSessions) 次")
-                    Divider().frame(height: 26)
-                    usageStat("使用天数", value: "\(totalActiveDays) 天")
-                    if let last = sessionList.last?.start {
-                        Divider().frame(height: 26)
-                        usageStat("最近使用", value: ArchiveFormat.relativeDay(last))
-                    }
-                }
-            }
-            Button {
-                onOpenUsage()
-            } label: {
-                HStack {
-                    Label("查看耳机使用数据", systemImage: "chart.bar.xaxis")
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.primary)
-                .padding(.vertical, 11)
-                .padding(.horizontal, 14)
-                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(16)
-        .frostedCard(cornerRadius: 22)
-    }
-
-    private func usageStat(_ title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(value)
-                .font(.subheadline.weight(.semibold).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            Text(title).font(.caption2).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 4)
     }
 
     // MARK: - 诊断
@@ -442,5 +221,256 @@ struct HeadphoneHomeView: View {
         }
         .padding(16)
         .frostedCard(cornerRadius: 22)
+    }
+}
+
+// MARK: - 降噪控制卡片（独立持有滑块状态，拖动时不影响页面其他部分）
+
+private struct NoiseControlCard: View {
+    @State private var controller = SonyHeadphoneController.shared
+    @State private var ambientDraft: Double = 10
+    @State private var ambientEditing = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("降噪控制").font(.headline)
+            if let noise = controller.noise {
+                Picker("模式", selection: noiseModeBinding) {
+                    ForEach(MDRNoiseMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                if noise.mode == .ambient {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("环境声等级").font(.subheadline)
+                            Spacer()
+                            Text("\(Int(ambientDraft)) / 20")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $ambientDraft, in: 0...20, step: 1) { editing in
+                            if editing {
+                                ambientEditing = true
+                            } else {
+                                ambientEditing = false
+                                controller.setAmbientLevel(Int(ambientDraft))
+                            }
+                        }
+                    }
+                    Divider()
+                    Toggle("关注语音", isOn: Binding(
+                        get: { noise.voiceFocus },
+                        set: { controller.setVoiceFocus($0) }
+                    ))
+                    .font(.subheadline)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("正在读取耳机状态…").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(16)
+        .frostedCard(cornerRadius: 22)
+        .onAppear {
+            if let noise = controller.noise, !ambientEditing {
+                ambientDraft = Double(noise.ambientLevel)
+            }
+        }
+        .onChange(of: controller.noise) { _, newValue in
+            if let newValue, !ambientEditing {
+                ambientDraft = Double(newValue.ambientLevel)
+            }
+        }
+    }
+
+    private var noiseModeBinding: Binding<MDRNoiseMode> {
+        Binding(
+            get: { controller.noise?.mode ?? .off },
+            set: { controller.setNoiseMode($0) }
+        )
+    }
+}
+
+// MARK: - 电量卡片
+
+private struct BatteryCard: View {
+    @State private var controller = SonyHeadphoneController.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("电量").font(.headline)
+            if let battery = controller.battery, hasAnyBattery(battery) {
+                if battery.leftLevel != nil || battery.rightLevel != nil {
+                    if let left = battery.leftLevel {
+                        batteryRow(title: "左耳", level: left, charging: battery.leftCharging)
+                    }
+                    if let right = battery.rightLevel {
+                        batteryRow(title: "右耳", level: right, charging: battery.rightCharging)
+                    }
+                    if let caseLevel = battery.caseLevel {
+                        batteryRow(title: "充电盒", level: caseLevel, charging: .notCharging)
+                    }
+                } else {
+                    // 仅单体电量时显示一行；已有左右耳时不重复显示「电量」。
+                    if let single = battery.singleLevel {
+                        batteryRow(title: "电量", level: single, charging: battery.singleCharging)
+                    }
+                    if let caseLevel = battery.caseLevel {
+                        batteryRow(title: "充电盒", level: caseLevel, charging: .notCharging)
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("正在读取电量…").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(16)
+        .frostedCard(cornerRadius: 22)
+    }
+
+    private func hasAnyBattery(_ battery: MDRBatteryState) -> Bool {
+        battery.singleLevel != nil || battery.leftLevel != nil
+            || battery.rightLevel != nil || battery.caseLevel != nil
+    }
+
+    private func batteryRow(title: String, level: Int, charging: MDRBatteryState.Charging) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text(title).font(.subheadline)
+                if charging == .charging || charging == .charged {
+                    Image(systemName: charging.symbolName)
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                }
+                Spacer()
+                Text("\(level)%").font(.subheadline.weight(.semibold).monospacedDigit())
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.08))
+                    Capsule()
+                        .fill(level <= 20 ? Color.red : Color.green)
+                        .frame(width: max(4, geo.size.width * CGFloat(max(0, min(100, level))) / 100))
+                }
+            }
+            .frame(height: 6)
+        }
+    }
+}
+
+// MARK: - 使用数据摘要卡片（后台汇总，避免首页卡顿）
+
+private struct HomeUsageCard: View {
+    let onOpenUsage: () -> Void
+
+    @Query(sort: \ArchiveRecord.timestamp, order: .reverse) private var records: [ArchiveRecord]
+    @Query(sort: \ArchiveDevice.name) private var devices: [ArchiveDevice]
+    @State private var totals: UsageAnalytics.OverallTotals?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("使用数据").font(.headline)
+                Spacer()
+                if let totals, totals.sessionCount > 0 {
+                    Button {
+                        onOpenUsage()
+                    } label: {
+                        Text("全部数据").font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                }
+            }
+            if let totals {
+                if totals.sessionCount == 0 {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("尚未导入耳机使用数据").font(.subheadline.weight(.medium))
+                        Text("导入 Sound Connect 数据包或同步云端备份后，这里会显示累计使用情况。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("累计使用时长").font(.caption).foregroundStyle(.secondary)
+                        Text(ArchiveFormat.minutes(totals.totalMinutes))
+                            .font(.system(size: 32, weight: .semibold, design: .rounded))
+                            .contentTransition(.numericText())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
+                    }
+                    HStack(spacing: 0) {
+                        usageStat("使用次数", value: "\(totals.sessionCount) 次")
+                        Divider().frame(height: 26)
+                        usageStat("使用天数", value: "\(totals.activeDays) 天")
+                        if let last = totals.lastUsed {
+                            Divider().frame(height: 26)
+                            usageStat("最近使用", value: ArchiveFormat.relativeDay(last))
+                        }
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("正在汇总使用数据…").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            Button {
+                onOpenUsage()
+            } label: {
+                HStack {
+                    Label("查看耳机使用数据", systemImage: "chart.bar.xaxis")
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.primary)
+                .padding(.vertical, 11)
+                .padding(.horizontal, 14)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(16)
+        .frostedCard(cornerRadius: 22)
+        .task(id: records.count) {
+            await loadTotals()
+        }
+    }
+
+    private func usageStat(_ title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(value)
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Text(title).font(.caption2).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 4)
+    }
+
+    @MainActor
+    private func loadTotals() async {
+        let values = records
+            .filter { $0.timestamp > .distantPast && ($0.metric == "duration" || $0.metric == "usage_day") }
+            .map {
+                UsageAnalytics.RecordValue(timestamp: $0.timestamp, deviceID: $0.deviceID,
+                                           deviceName: $0.deviceName, category: $0.category,
+                                           metric: $0.metric, value: $0.value)
+            }
+        let deviceValues = devices.map { UsageAnalytics.DeviceValue(id: $0.deviceID, name: $0.name) }
+        let result = await Task.detached(priority: .userInitiated) {
+            UsageAnalytics.buildOverallTotals(records: values, devices: deviceValues)
+        }.value
+        totals = result
     }
 }

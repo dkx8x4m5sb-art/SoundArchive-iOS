@@ -3,7 +3,7 @@ import Foundation
 /// 使用数据聚合：把本地导入与云端同步的记录合并去重后，按设备、日、月、星期汇总。
 /// 只读计算，不修改任何记录。
 enum UsageAnalytics {
-    struct Session: Identifiable, Hashable {
+    struct Session: Identifiable, Hashable, Sendable {
         let id: String
         let deviceID: String
         let deviceName: String
@@ -11,7 +11,7 @@ enum UsageAnalytics {
         let minutes: Double
     }
 
-    struct DeviceSummary: Identifiable {
+    struct DeviceSummary: Identifiable, Sendable {
         let id: String
         let name: String
         let totalMinutes: Double
@@ -32,17 +32,17 @@ enum UsageAnalytics {
         var lastUsedText: String { lastUsed.map { ArchiveFormat.relativeDay($0) } ?? "暂无" }
     }
 
-    struct DailyPoint: Identifiable {
+    struct DailyPoint: Identifiable, Sendable {
         let id: Date
         let minutes: Double
     }
 
-    struct MonthlyPoint: Identifiable {
+    struct MonthlyPoint: Identifiable, Sendable {
         let id: Date
         let minutes: Double
     }
 
-    struct WeekdayPoint: Identifiable {
+    struct WeekdayPoint: Identifiable, Sendable {
         let id: Int
         let label: String
         let minutes: Double

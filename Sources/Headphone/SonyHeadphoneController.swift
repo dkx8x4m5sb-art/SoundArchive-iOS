@@ -81,6 +81,8 @@ final class SonyHeadphoneController {
     private(set) var accessories: [AccessoryInfo] = []
     private(set) var state: ConnectionState = .disconnected
     private(set) var connectedName = ""
+    /// External Accessory 提供的市场型号（如 WF-1000XM5），用于首页主标题。
+    private(set) var connectedModelNumber = ""
     private(set) var modelName = ""
     private(set) var firmwareVersion = ""
     private(set) var protocolVersion = ""
@@ -155,10 +157,15 @@ final class SonyHeadphoneController {
 
     // MARK: - 展示
 
-    /// 首页主标题：已连接时用耳机名称，其次优先匹配上次使用的耳机，最后回退到「Sony 耳机」。
+    /// 首页主标题：优先显示型号（如 WF-1000XM5），没有型号时回退到配件名称。
     var displayName: String {
-        if !connectedName.isEmpty { return connectedName }
-        if let candidate = reconnectCandidate() { return candidate.name }
+        if !connectedName.isEmpty {
+            return connectedModelNumber.isEmpty ? connectedName : connectedModelNumber
+        }
+        if let candidate = reconnectCandidate() {
+            return candidate.modelNumber.isEmpty ? candidate.name : candidate.modelNumber
+        }
+        if !preferredAccessoryModel.isEmpty { return preferredAccessoryModel }
         return preferredAccessoryName.isEmpty ? "Sony 耳机" : preferredAccessoryName
     }
 
@@ -282,6 +289,7 @@ final class SonyHeadphoneController {
         }
         session = newSession
         connectedName = info.name
+        connectedModelNumber = info.modelNumber
         modelName = info.modelNumber
         firmwareVersion = info.firmware
         protocolVersion = ""
@@ -330,6 +338,7 @@ final class SonyHeadphoneController {
         openedStreams = 0
         handshakeSent = false
         connectedName = ""
+        connectedModelNumber = ""
         modelName = ""
         firmwareVersion = ""
         protocolVersion = ""

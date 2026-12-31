@@ -25,7 +25,6 @@ struct RootView: View {
                 }
             }
         }
-        .tint(.primary)
         .task { await runAutomationIfNeeded() }
         .alert("Sound Archive", isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
             Button("确定", role: .cancel) { alertMessage = nil }

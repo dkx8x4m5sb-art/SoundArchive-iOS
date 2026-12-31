@@ -3,49 +3,6 @@ import SwiftData
 import Charts
 import UniformTypeIdentifiers
 
-private struct MetricSummary: Identifiable {
-    enum Kind {
-        case minutes
-        case pressure
-        case days
-    }
-
-    let id: String
-    let title: String
-    let subtitle: String
-    let symbol: String
-    /// 已按「设备 + 时间 + 数值」去重，避免本地与云端各导入一次造成重复。
-    let records: [ArchiveRecord]
-    let headline: String
-    let detail: String
-    let kind: Kind
-
-    var latestDate: Date? { records.map(\.timestamp).max() }
-
-    func format(_ value: Double) -> String {
-        switch kind {
-        case .minutes:
-            return ArchiveFormat.minutes(value)
-        case .pressure:
-            return ArchiveFormat.compact(value) + " 原始计数"
-        case .days:
-            return "\(Int(value)) 天"
-        }
-    }
-
-    func axisLabel(_ value: Double) -> String {
-        switch kind {
-        case .minutes:
-            if value >= 60 { return "\(Int((value / 60).rounded())) 时" }
-            return "\(Int(value)) 分"
-        case .pressure:
-            return ArchiveFormat.compact(value)
-        case .days:
-            return "\(Int(value)) 天"
-        }
-    }
-}
-
 /// 二级页面「使用数据」：在首页耳机下方进入，集中展示总览、指标、统计、设备与数据中心。
 struct UsageDataView: View {
     @Binding var selectedSection: Int
@@ -59,20 +16,18 @@ struct UsageDataView: View {
     @State private var alertMessage: String?
     @State private var showExporter = false
     @State private var exportDocument = ArchiveExportDocument(data: Data())
+    @State private var snapshot: UsageAnalytics.Snapshot?
 
     private let sectionTitles = ["总览", "指标", "统计", "设备", "数据中心"]
 
     private var validRecords: [ArchiveRecord] { records.filter { $0.timestamp > .distantPast } }
-    private var summaries: [UsageAnalytics.DeviceSummary] {
-        UsageAnalytics.deviceSummaries(records: validRecords, devices: devices)
-    }
-    private var sessionsList: [UsageAnalytics.Session] {
-        UsageAnalytics.sessions(from: validRecords)
-    }
-    private var totalMinutes: Double { sessionsList.reduce(0) { $0 + $1.minutes } }
-    private var totalSessions: Int { sessionsList.count }
-    private var totalActiveDays: Int { summaries.reduce(0) { $0 + $1.activeDays } }
-    private var activeDeviceCount: Int { summaries.filter { $0.sessionCount > 0 || $0.activeDays > 0 }.count }
+    private var summaries: [UsageAnalytics.DeviceSummary] { snapshot?.summaries ?? [] }
+    private var sessionsList: [UsageAnalytics.Session] { snapshot?.sessions ?? [] }
+    private var metrics: [UsageAnalytics.MetricSnapshot] { snapshot?.metrics ?? [] }
+    private var totalMinutes: Double { snapshot?.totalMinutes ?? 0 }
+    private var totalSessions: Int { snapshot?.totalSessions ?? 0 }
+    private var totalActiveDays: Int { snapshot?.totalActiveDays ?? 0 }
+    private var activeDeviceCount: Int { snapshot?.activeDeviceCount ?? 0 }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -87,15 +42,28 @@ struct UsageDataView: View {
             .padding(.bottom, 6)
 
             Group {
-                switch selectedSection {
-                case 0: overview
-                case 1: metricLibrary
-                case 2: analytics
-                case 3: deviceLibrary
-                default: dataCenter
+                if selectedSection == 4 {
+                    dataCenter
+                } else if snapshot != nil {
+                    switch selectedSection {
+                    case 0: overview
+                    case 1: metricLibrary
+                    case 2: analytics
+                    case 3: deviceLibrary
+                    default: EmptyView()
+                    }
+                } else {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text("正在整理使用数据…").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .task(id: reloadKey) {
+            await loadSnapshot()
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("使用数据")
@@ -130,6 +98,27 @@ struct UsageDataView: View {
         } message: { Text(alertMessage ?? "") }
     }
 
+    private var reloadKey: String {
+        "\(records.count)-\(devices.count)-\(sessions.count)"
+    }
+
+    /// 把 SwiftData 记录复制为值类型后在后台线程汇总，避免阻塞点击进入时的导航动画。
+    @MainActor
+    private func loadSnapshot() async {
+        let recordValues = records
+            .filter { $0.timestamp > .distantPast }
+            .map {
+                UsageAnalytics.RecordValue(timestamp: $0.timestamp, deviceID: $0.deviceID,
+                                           deviceName: $0.deviceName, category: $0.category,
+                                           metric: $0.metric, value: $0.value)
+            }
+        let deviceValues = devices.map { UsageAnalytics.DeviceValue(id: $0.deviceID, name: $0.name) }
+        let result = await Task.detached(priority: .userInitiated) {
+            UsageAnalytics.buildSnapshot(records: recordValues, devices: deviceValues)
+        }.value
+        snapshot = result
+    }
+
     // MARK: - 总览
 
     private var overview: some View {
@@ -145,8 +134,7 @@ struct UsageDataView: View {
                         ForEach(summaries) { summary in
                             NavigationLink {
                                 DeviceDetailView(deviceID: summary.id, title: summary.name,
-                                                 profile: devices.first { $0.deviceID == summary.id },
-                                                 records: validRecords.filter { $0.deviceID == summary.id })
+                                                 profile: devices.first { $0.deviceID == summary.id })
                             } label: {
                                 DeviceSummaryRow(summary: summary, maxMinutes: summaries.first?.totalMinutes ?? 0)
                             }
@@ -246,85 +234,6 @@ struct UsageDataView: View {
         }
     }
 
-    private var metrics: [MetricSummary] {
-        var result: [MetricSummary] = []
-
-        let durationRecords = deduplicate(validRecords, metric: "duration")
-        if !durationRecords.isEmpty {
-            let total = durationRecords.reduce(0) { $0 + $1.value }
-            let count = durationRecords.count
-            let avg = count > 0 ? total / Double(count) : 0
-            result.append(MetricSummary(id: "duration", title: "使用时长",
-                                        subtitle: "共 \(count) 次使用时段", symbol: "clock",
-                                        records: durationRecords,
-                                        headline: ArchiveFormat.minutes(total),
-                                        detail: "平均每次 \(ArchiveFormat.minutes(avg))",
-                                        kind: .minutes))
-        }
-
-        let viewRecords = deduplicate(validRecords, metric: "accumulated_view_time")
-        if !viewRecords.isEmpty {
-            let total = viewRecords.reduce(0) { $0 + $1.value }
-            result.append(MetricSummary(id: "accumulated_view_time", title: "累计聆听时长",
-                                        subtitle: "\(viewRecords.count) 条聆听快照，按分钟换算", symbol: "headphones",
-                                        records: viewRecords,
-                                        headline: ArchiveFormat.minutes(total),
-                                        detail: "来自 Safe Listening 聆听快照",
-                                        kind: .minutes))
-        }
-
-        let pressureRecords = deduplicate(validRecords, metric: "accumulated_sound_pressure")
-        if !pressureRecords.isEmpty {
-            let total = pressureRecords.reduce(0) { $0 + $1.value }
-            result.append(MetricSummary(id: "accumulated_sound_pressure", title: "声音压力",
-                                        subtitle: "\(pressureRecords.count) 条快照，原始计数", symbol: "waveform",
-                                        records: pressureRecords,
-                                        headline: ArchiveFormat.compact(total) + " 原始计数",
-                                        detail: "非分贝值，仅用于相对比较",
-                                        kind: .pressure))
-        }
-
-        let dayRecords = deduplicate(validRecords, metric: "usage_day")
-        if !dayRecords.isEmpty {
-            result.append(MetricSummary(id: "usage_day", title: "每日使用记录",
-                                        subtitle: "有使用记录的日期", symbol: "calendar",
-                                        records: dayRecords,
-                                        headline: "\(dayRecords.count) 天",
-                                        detail: "按设备与日期去重",
-                                        kind: .days))
-        }
-
-        let ascRecords = deduplicate(validRecords, metric: "asc_duration")
-        if !ascRecords.isEmpty {
-            let total = ascRecords.reduce(0) { $0 + $1.value }
-            result.append(MetricSummary(id: "asc_duration", title: "自适应声音控制",
-                                        subtitle: "\(ascRecords.count) 次记录", symbol: "waveform.path",
-                                        records: ascRecords,
-                                        headline: ArchiveFormat.minutes(total),
-                                        detail: "按分钟换算",
-                                        kind: .minutes))
-        }
-        return result
-    }
-
-    private func deduplicate(_ records: [ArchiveRecord], metric: String) -> [ArchiveRecord] {
-        var seen = Set<String>()
-        var result: [ArchiveRecord] = []
-        for record in records where record.metric == metric {
-            let key: String
-            switch metric {
-            case "duration":
-                key = "\(record.deviceID)|\(Int((record.timestamp.timeIntervalSince1970 / 60).rounded()))|\(Int(record.value.rounded()))"
-            case "usage_day":
-                key = "\(record.deviceID)|\(Int(Calendar.current.startOfDay(for: record.timestamp).timeIntervalSince1970))"
-            default:
-                key = "\(record.deviceID)|\(Int(record.timestamp.timeIntervalSince1970))|\(Int(record.value.rounded()))"
-            }
-            if seen.insert(key).inserted { result.append(record) }
-        }
-        return result.sorted { $0.timestamp < $1.timestamp }
-    }
-
     // MARK: - 统计
 
     private var analytics: some View {
@@ -354,7 +263,7 @@ struct UsageDataView: View {
 
                 VStack(alignment: .leading, spacing: 12) {
                     Text("月度使用时长").font(.headline)
-                    let monthly = UsageAnalytics.monthlyMinutes(sessionsList)
+                    let monthly = snapshot?.monthly ?? []
                     if monthly.isEmpty {
                         emptyPanel("暂无使用时长", detail: "导入使用记录后生成月度趋势。", symbol: "chart.bar")
                     } else {
@@ -377,7 +286,7 @@ struct UsageDataView: View {
 
                 VStack(alignment: .leading, spacing: 12) {
                     Text("星期分布").font(.headline)
-                    let weekday = UsageAnalytics.weekdayMinutes(sessionsList)
+                    let weekday = snapshot?.weekday ?? []
                     if weekday.allSatisfy({ $0.minutes == 0 }) {
                         emptyPanel("暂无使用时长", detail: "导入使用记录后显示星期分布。", symbol: "chart.bar")
                     } else {
@@ -433,8 +342,7 @@ struct UsageDataView: View {
                 ForEach(summaries) { summary in
                     NavigationLink {
                         DeviceDetailView(deviceID: summary.id, title: summary.name,
-                                         profile: devices.first { $0.deviceID == summary.id },
-                                         records: validRecords.filter { $0.deviceID == summary.id })
+                                         profile: devices.first { $0.deviceID == summary.id })
                     } label: {
                         HStack(spacing: 13) {
                             Image(systemName: "headphones").font(.title2).frame(width: 48, height: 48)
@@ -595,7 +503,7 @@ private struct DeviceSummaryRow: View {
 }
 
 private struct MetricRow: View {
-    let metric: MetricSummary
+    let metric: UsageAnalytics.MetricSnapshot
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: metric.symbol).font(.title3).frame(width: 42, height: 42)
@@ -615,7 +523,7 @@ private struct MetricRow: View {
 // MARK: - 指标时间线
 
 private struct MetricTimelineView: View {
-    let metric: MetricSummary
+    let metric: UsageAnalytics.MetricSnapshot
     @State private var range = "全部"
     @State private var selectedDeviceID = "all"
     private let ranges = ["全部", "30 天", "90 天", "一年"]
@@ -775,7 +683,16 @@ private struct DeviceDetailView: View {
     let deviceID: String
     let title: String
     let profile: ArchiveDevice?
-    let records: [ArchiveRecord]
+    @Query private var records: [ArchiveRecord]
+
+    init(deviceID: String, title: String, profile: ArchiveDevice?) {
+        self.deviceID = deviceID
+        self.title = title
+        self.profile = profile
+        let id = deviceID
+        _records = Query(filter: #Predicate<ArchiveRecord> { $0.deviceID == id },
+                         sort: \.timestamp, order: .reverse)
+    }
 
     private var summary: UsageAnalytics.DeviceSummary? {
         UsageAnalytics.deviceSummaries(records: records, devices: []).first { $0.id == deviceID }
