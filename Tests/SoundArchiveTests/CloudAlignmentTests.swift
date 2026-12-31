@@ -159,7 +159,7 @@ final class CloudAlignmentTests: XCTestCase {
 
     func testEqMessagesAndParsing() throws {
         XCTAssertEqual(MDRMessage.setEqPreset(0x02), [0x58, 0x00, 0x02, 0x00])
-        XCTAssertEqual(MDRMessage.getEqCapability, [0x50, 0x00])
+        XCTAssertEqual(MDRMessage.getEqCapability, [0x50, 0x00, 0x01])
         XCTAssertEqual(MDRMessage.getEqParam, [0x56, 0x00])
 
         var capability: [UInt8] = [0x51, 0x00, 5, 13, 3,
@@ -180,8 +180,8 @@ final class CloudAlignmentTests: XCTestCase {
         XCTAssertEqual(parsedUlt.presets.count, 1)
         XCTAssertEqual(parsedUlt.presets.first?.displayName, "流行")
 
-        XCTAssertEqual(MDRMessage.parseEqStatus([0x53, 0x00, 0x01]), true)
-        XCTAssertEqual(MDRMessage.parseEqStatus([0x55, 0x00, 0x00]), false)
+        XCTAssertEqual(MDRMessage.parseEqStatus([0x53, 0x00, 0x01]), false)
+        XCTAssertEqual(MDRMessage.parseEqStatus([0x55, 0x00, 0x00]), true)
         XCTAssertNil(MDRMessage.parseEqStatus([0x53, 0x00]))
 
         let param = try XCTUnwrap(MDRMessage.parseEqParam([0x57, 0x00, 0x02, 3, 10, 12, 11]))

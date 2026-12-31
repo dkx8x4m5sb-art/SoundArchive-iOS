@@ -1,8 +1,6 @@
 import SwiftUI
 import SwiftData
 
-/// App 入口（参考 Sound Connect 原版的三标签结构）：
-/// 「我的设备」为耳机控制主界面，「探索」为使用数据统计（不含新闻），「菜单」为账号、云端与数据管理。
 struct RootView: View {
     @Environment(\.modelContext) private var context
     @State private var selectedTab = 0
@@ -17,19 +15,19 @@ struct RootView: View {
                     selectedTab = 1
                 }
             }
-            .tabItem { Label("我的设备", systemImage: "headphones") }
+            .tabItem { Label("耳机", systemImage: "headphones") }
             .tag(0)
 
             NavigationStack {
                 UsageDataView(selectedSection: $discoverSection)
             }
-            .tabItem { Label("探索", systemImage: "sparkles") }
+            .tabItem { Label("使用报告", systemImage: "chart.bar.fill") }
             .tag(1)
 
             NavigationStack {
                 MenuView()
             }
-            .tabItem { Label("菜单", systemImage: "line.3.horizontal") }
+            .tabItem { Label("设置", systemImage: "gearshape") }
             .tag(2)
         }
         .task { await runAutomationIfNeeded() }
@@ -55,7 +53,7 @@ struct RootView: View {
         }
     }
 
-    /// 0 = 我的设备；1–4 = 探索的总览/指标/统计/设备；5 = 菜单。
+    /// 0 = 耳机；1–4 = 报告分区；5 = 设置。
     @MainActor
     private func applyAutomationTab(_ tab: Int) {
         switch tab {

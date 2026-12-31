@@ -3,12 +3,10 @@ import SwiftData
 import Charts
 import UniformTypeIdentifiers
 
-/// 「探索」页：参考 Sound Connect 原版的聆听统计（不含新闻模块），
-/// 仅展示总览、指标、统计、设备四个分区；数据管理移入「菜单」。
+/// 使用报告：按时段查看聆听趋势，也可进入单独的指标和设备档案。
 struct UsageDataView: View {
     @Binding var selectedSection: Int
 
-    @Environment(\.modelContext) private var context
     @Query(sort: \ArchiveRecord.timestamp, order: .reverse) private var records: [ArchiveRecord]
     @Query(sort: \ImportSession.importedAt, order: .reverse) private var sessions: [ImportSession]
     @Query(sort: \ArchiveDevice.name) private var devices: [ArchiveDevice]
@@ -60,7 +58,7 @@ struct UsageDataView: View {
             await loadSnapshot()
         }
         .background(Color(uiColor: .systemGroupedBackground))
-        .navigationTitle("探索")
+        .navigationTitle("使用报告")
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -82,102 +80,62 @@ struct UsageDataView: View {
         let result = await Task.detached(priority: .userInitiated) {
             UsageAnalytics.buildSnapshot(records: recordValues, devices: deviceValues)
         }.value
-        snapshot = result
+        if !Task.isCancelled { snapshot = result }
     }
 
     // MARK: - 总览
 
     private var overview: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                heroCard
-
-                VStack(alignment: .leading, spacing: 12) {
-                    sectionHeading("各设备使用情况", subtitle: "按累计使用时长排序，点进设备查看明细")
-                    if summaries.isEmpty {
-                        emptyPanel("尚无使用数据", detail: "导入 Sound Connect 数据包或同步云端备份后显示。", symbol: "headphones")
-                    } else {
-                        ForEach(summaries) { summary in
-                            NavigationLink {
-                                DeviceDetailView(deviceID: summary.id, title: summary.name,
-                                                 profile: devices.first { $0.deviceID == summary.id })
-                            } label: {
-                                DeviceSummaryRow(summary: summary, maxMinutes: summaries.first?.totalMinutes ?? 0)
-                            }
-                            .buttonStyle(.plain)
+            VStack(alignment: .leading, spacing: 20) {
+                if let snapshot, !snapshot.sessions.isEmpty {
+                    ListeningReportView(snapshot: snapshot)
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("全部记录").font(.headline)
+                        Text(ArchiveFormat.minutes(totalMinutes))
+                            .font(.title2.bold().monospacedDigit()).fontDesign(.rounded)
+                        Text("\(totalSessions) 次 · \(totalActiveDays) 个活跃日 · \(activeDeviceCount) 台设备")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        if let last = snapshot.sessions.last {
+                            Divider()
+                            LabeledContent("最近使用", value: ArchiveFormat.dayTime(last.start))
+                                .font(.subheadline)
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(18).frostedCard(cornerRadius: 22)
+                } else {
+                    VStack(spacing: 16) {
+                        ContentUnavailableView("还没有使用时段", systemImage: "chart.bar.xaxis",
+                                               description: Text("从 Sony 云端恢复或导入 Sound Connect 数据包，查看聆听趋势。"))
+                        NavigationLink("从云端恢复") { CloudBackupSyncView() }.buttonStyle(.borderedProminent)
+                        NavigationLink("导入本地数据") { DataCenterView() }
+                    }
+                    .frame(maxWidth: .infinity).padding(.bottom, 20).frostedCard(cornerRadius: 22)
                 }
-
-                VStack(alignment: .leading, spacing: 12) {
-                    sectionHeading("数据指标", subtitle: "每项指标都可单独查看时间线")
-                    if metrics.isEmpty {
-                        emptyPanel("尚无指标数据", detail: "导入数据包后，这里会显示可分析的指标。", symbol: "chart.xyaxis.line")
-                    } else {
-                        ForEach(metrics) { metric in
-                            NavigationLink { MetricTimelineView(metric: metric) } label: { MetricRow(metric: metric) }
-                                .buttonStyle(.plain)
-                        }
+                if !summaries.isEmpty {
+                    Text("按设备查看").font(.title3.bold())
+                    ForEach(summaries) { summary in
+                        NavigationLink {
+                            DeviceDetailView(deviceID: summary.id, title: summary.name,
+                                             profile: devices.first { $0.deviceID == summary.id })
+                        } label: {
+                            DeviceSummaryRow(summary: summary, maxMinutes: totalMinutes)
+                        }.buttonStyle(.plain)
                     }
                 }
-
-                VStack(alignment: .leading, spacing: 12) {
-                    sectionHeading("最近导入", subtitle: "本机导入历史")
-                    if let latest = sessions.first {
-                        HStack(spacing: 12) {
-                            Image(systemName: "checkmark.circle.fill").font(.title2).foregroundStyle(.secondary)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(latest.sourceName).font(.subheadline.weight(.semibold)).lineLimit(1)
-                                Text("新增 \(latest.recordCount) 条 · 重复 \(latest.duplicateCount) 条").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 0)
-                            Text(ArchiveFormat.relativeDay(latest.importedAt)).font(.caption2).foregroundStyle(.secondary)
-                        }
-                        .padding(15)
-                        .frostedCard(cornerRadius: 18)
-                    } else {
-                        emptyPanel("还没有导入记录", detail: "导入官方 App 导出的 ZIP 文件开始建立档案。", symbol: "tray")
-                    }
+                if let latest = sessions.first {
+                    NavigationLink {
+                        DataCenterView()
+                    } label: {
+                        LabeledContent("最近导入", value: ArchiveFormat.dayTime(latest.importedAt))
+                            .font(.subheadline).padding(16).frostedCard()
+                    }.buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 6)
-            .padding(.bottom, 28)
+            .padding(18)
+            .frame(maxWidth: 680).frame(maxWidth: .infinity)
         }
-    }
-
-    private var heroCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("累计使用时长").font(.caption).foregroundStyle(.secondary)
-            Text(ArchiveFormat.minutes(totalMinutes))
-                .font(.system(size: 34, weight: .semibold, design: .rounded))
-                .contentTransition(.numericText())
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-            HStack(spacing: 0) {
-                heroStat("使用次数", value: "\(totalSessions) 次")
-                Divider().frame(height: 28)
-                heroStat("使用天数", value: "\(totalActiveDays) 天")
-                Divider().frame(height: 28)
-                heroStat("活跃设备", value: "\(activeDeviceCount) 台")
-            }
-            if let last = sessionsList.last?.start {
-                Text("最近一次使用：\(ArchiveFormat.dayTime(last))")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .frostedCard(cornerRadius: 22)
-    }
-
-    private func heroStat(_ title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(value).font(.subheadline.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-            Text(title).font(.caption2).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 4)
     }
 
     // MARK: - 指标
@@ -235,13 +193,13 @@ struct UsageDataView: View {
                     } else {
                         Chart(monthly) { item in
                             BarMark(x: .value("月份", item.id, unit: .month), y: .value("小时", ArchiveFormat.hoursValue(item.minutes)))
-                                .foregroundStyle(Color.primary.opacity(0.85))
+                                .foregroundStyle(Color.accentColor.gradient)
                                 .cornerRadius(4)
                         }
                         .chartYAxis { AxisMarks(position: .leading) { value in
                             AxisGridLine()
                             AxisValueLabel {
-                                if let hours = value.as(Double.self) { Text("\(Int(hours)) 时").font(.caption2) }
+                                if let hours = value.as(Double.self) { Text("\(hours.formatted(.number.precision(.fractionLength(0...1)))) 时").font(.caption2) }
                             }
                         }}
                         .frame(height: 210)
@@ -258,13 +216,13 @@ struct UsageDataView: View {
                     } else {
                         Chart(weekday) { item in
                             BarMark(x: .value("星期", item.label), y: .value("小时", ArchiveFormat.hoursValue(item.minutes)))
-                                .foregroundStyle(Color.primary.opacity(0.85))
+                                .foregroundStyle(Color.accentColor.gradient)
                                 .cornerRadius(4)
                         }
                         .chartYAxis { AxisMarks(position: .leading) { value in
                             AxisGridLine()
                             AxisValueLabel {
-                                if let hours = value.as(Double.self) { Text("\(Int(hours)) 时").font(.caption2) }
+                                if let hours = value.as(Double.self) { Text("\(hours.formatted(.number.precision(.fractionLength(0...1)))) 时").font(.caption2) }
                             }
                         }}
                         .frame(height: 190)
@@ -289,8 +247,8 @@ struct UsageDataView: View {
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.primary.opacity(0.08))
-                    Capsule().fill(Color.primary.opacity(0.75))
-                        .frame(width: max(4, geo.size.width * ratio))
+                    Capsule().fill(Color.accentColor)
+                        .frame(width: geo.size.width * ratio)
                 }
             }.frame(height: 6)
             Text("\(summary.sessionCount) 次 · \(summary.activeDays) 天 · 最近 \(summary.lastUsedText)")
@@ -311,7 +269,7 @@ struct UsageDataView: View {
                                          profile: devices.first { $0.deviceID == summary.id })
                     } label: {
                         HStack(spacing: 13) {
-                            Image(systemName: "headphones").font(.title2).frame(width: 48, height: 48)
+                            Image(systemName: SonyModel.isEarbud(summary.name) ? "earbuds" : "headphones").font(.title2).frame(width: 48, height: 48)
                                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(summary.name).font(.headline)
@@ -341,13 +299,6 @@ struct UsageDataView: View {
             .frostedCard(cornerRadius: 19)
     }
 
-    private func sectionHeading(_ title: String, subtitle: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.title3.bold())
-            Text(subtitle).font(.caption).foregroundStyle(.secondary)
-        }
-    }
-
     private func emptyPanel(_ title: String, detail: String, symbol: String) -> some View {
         HStack(spacing: 12) {
             Image(systemName: symbol).font(.title2).foregroundStyle(.secondary).frame(width: 40)
@@ -367,7 +318,7 @@ private struct DeviceSummaryRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                Image(systemName: "headphones").font(.title3).frame(width: 42, height: 42)
+                Image(systemName: SonyModel.isEarbud(summary.name) ? "earbuds" : "headphones").font(.title3).frame(width: 42, height: 42)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 13))
                 VStack(alignment: .leading, spacing: 3) {
                     Text(summary.name).font(.subheadline.weight(.semibold))
@@ -381,8 +332,8 @@ private struct DeviceSummaryRow: View {
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.primary.opacity(0.08))
-                    Capsule().fill(Color.primary.opacity(0.7))
-                        .frame(width: max(4, geo.size.width * (maxMinutes > 0 ? summary.totalMinutes / maxMinutes : 0)))
+                    Capsule().fill(Color.accentColor)
+                        .frame(width: geo.size.width * (maxMinutes > 0 ? summary.totalMinutes / maxMinutes : 0))
                 }
             }.frame(height: 5)
         }
@@ -427,21 +378,27 @@ private struct MetricTimelineView: View {
     private var deviceOptions: [DeviceOption] {
         let names = Dictionary(grouping: metric.records, by: \.deviceID)
             .map { id, values in
-                DeviceOption(id: id, name: values.first(where: { !$0.deviceName.isEmpty })?.deviceName ?? (id.isEmpty ? "未知设备" : id))
+                DeviceOption(id: id, name: SonyModel.name(values.first(where: { !$0.deviceName.isEmpty })?.deviceName ?? (id.isEmpty ? "未知设备" : id)))
             }
             .sorted { $0.name < $1.name }
         return [DeviceOption(id: "all", name: "全部设备")] + names
     }
 
-    private var points: [Point] {
+    private var selectedRecords: [UsageAnalytics.RecordValue] {
         let selected = selectedDeviceID == "all" ? metric.records : metric.records.filter { $0.deviceID == selectedDeviceID }
+        let days: Int? = range == "30 天" ? 30 : (range == "90 天" ? 90 : (range == "一年" ? 365 : nil))
         let calendar = Calendar.current
-        let daily = Dictionary(grouping: selected) { calendar.startOfDay(for: $0.timestamp) }
+        guard let days, let latest = selected.last?.timestamp,
+              let cutoff = calendar.date(byAdding: .day, value: 1 - days, to: calendar.startOfDay(for: latest))
+        else { return selected }
+        return selected.filter { $0.timestamp >= cutoff }
+    }
+
+    private var points: [Point] {
+        let calendar = Calendar.current
+        return Dictionary(grouping: selectedRecords) { calendar.startOfDay(for: $0.timestamp) }
             .map { Point(id: $0.key, date: $0.key, value: $0.value.reduce(0) { $0 + $1.value }) }
             .sorted { $0.date < $1.date }
-        let days: Int? = range == "30 天" ? 30 : (range == "90 天" ? 90 : (range == "一年" ? 365 : nil))
-        guard let days, let cutoff = calendar.date(byAdding: .day, value: -days, to: .now) else { return daily }
-        return daily.filter { $0.date >= cutoff }
     }
 
     private var total: Double { points.reduce(0) { $0 + $1.value } }
@@ -451,7 +408,10 @@ private struct MetricTimelineView: View {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(metric.title).font(.largeTitle.bold())
-                    Text(metric.subtitle).font(.subheadline).foregroundStyle(.secondary)
+                    if let first = selectedRecords.first, let last = selectedRecords.last {
+                        Text("\(ArchiveFormat.day(first.timestamp)) – \(ArchiveFormat.day(last.timestamp))")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
                 }
                 if deviceOptions.count > 2 {
                     Picker("设备", selection: $selectedDeviceID) {
@@ -461,7 +421,7 @@ private struct MetricTimelineView: View {
                 Picker("时间范围", selection: $range) { ForEach(ranges, id: \.self) { Text($0).tag($0) } }
                     .pickerStyle(.segmented)
                 HStack(spacing: 10) {
-                    statBox("记录数", value: "\(points.count)")
+                    statBox("记录数", value: "\(selectedRecords.count)")
                     statBox("累计", value: metric.format(total))
                     statBox("日均", value: points.isEmpty ? "—" : metric.format(total / Double(points.count)))
                 }
@@ -472,7 +432,7 @@ private struct MetricTimelineView: View {
                     } else {
                         Chart(points) { point in
                             BarMark(x: .value("日期", point.date, unit: .day), y: .value("数值", point.value))
-                                .foregroundStyle(Color.primary.opacity(0.85))
+                                .foregroundStyle(Color.accentColor.gradient)
                                 .cornerRadius(3)
                         }
                         .chartYAxis { AxisMarks(position: .leading) { value in
@@ -495,13 +455,13 @@ private struct MetricTimelineView: View {
                 }
                 VStack(alignment: .leading, spacing: 10) {
                     Text("原始数据").font(.headline)
-                    let recentRecords = Array(metric.records.sorted { $0.timestamp > $1.timestamp }.prefix(300))
+                    let recentRecords = Array(selectedRecords.reversed().prefix(300))
                     ForEach(Array(recentRecords.enumerated()), id: \.offset) { _, record in
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(ArchiveFormat.dayTime(record.timestamp))
                                     .font(.subheadline.weight(.medium))
-                                Text(record.deviceName.isEmpty ? (record.deviceID.isEmpty ? "未知设备" : record.deviceID) : record.deviceName)
+                                Text(record.deviceName.isEmpty ? (record.deviceID.isEmpty ? "未知设备" : record.deviceID) : SonyModel.name(record.deviceName))
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
@@ -601,7 +561,7 @@ private struct DeviceDetailView: View {
     var body: some View {
         List {
             Section("设备信息") {
-                LabeledContent("型号", value: profile?.name ?? title)
+                LabeledContent("型号", value: SonyModel.name(profile?.name ?? "", title))
                 LabeledContent("设备标识", value: deviceID)
                 if let profile {
                     LabeledContent("固件版本", value: profile.firmware.isEmpty ? "未知" : profile.firmware)
@@ -633,13 +593,13 @@ private struct DeviceDetailView: View {
                     Section("最近 30 天") {
                         Chart(daily) { point in
                             BarMark(x: .value("日期", point.id, unit: .day), y: .value("小时", ArchiveFormat.hoursValue(point.minutes)))
-                                .foregroundStyle(Color.primary.opacity(0.85))
+                                .foregroundStyle(Color.accentColor.gradient)
                                 .cornerRadius(3)
                         }
                         .chartYAxis { AxisMarks(position: .leading) { value in
                             AxisGridLine()
                             AxisValueLabel {
-                                if let hours = value.as(Double.self) { Text("\(Int(hours)) 时").font(.caption2) }
+                                if let hours = value.as(Double.self) { Text("\(hours.formatted(.number.precision(.fractionLength(0...1)))) 时").font(.caption2) }
                             }
                         }}
                         .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { value in
@@ -654,13 +614,13 @@ private struct DeviceDetailView: View {
                     Section("月度趋势") {
                         Chart(monthly) { point in
                             BarMark(x: .value("月份", point.id, unit: .month), y: .value("小时", ArchiveFormat.hoursValue(point.minutes)))
-                                .foregroundStyle(Color.primary.opacity(0.85))
+                                .foregroundStyle(Color.accentColor.gradient)
                                 .cornerRadius(4)
                         }
                         .chartYAxis { AxisMarks(position: .leading) { value in
                             AxisGridLine()
                             AxisValueLabel {
-                                if let hours = value.as(Double.self) { Text("\(Int(hours)) 时").font(.caption2) }
+                                if let hours = value.as(Double.self) { Text("\(hours.formatted(.number.precision(.fractionLength(0...1)))) 时").font(.caption2) }
                             }
                         }}
                         .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { value in

@@ -2,7 +2,7 @@ import XCTest
 @testable import SoundArchive
 
 final class UsageSnapshotTests: XCTestCase {
-    private let base = Date(timeIntervalSince1970: 1_700_000_000)
+    private let base = Calendar.current.date(from: DateComponents(year: 2024, month: 2, day: 3, hour: 12))!
 
     private func record(_ minuteOffset: Double, _ metric: String, _ value: Double,
                         device: String = "A", name: String? = nil) -> ArchiveRecord {
@@ -41,7 +41,7 @@ final class UsageSnapshotTests: XCTestCase {
 
         XCTAssertEqual(snapshot.totalSessions, 3)
         XCTAssertEqual(snapshot.totalMinutes, 90, accuracy: 0.001)
-        XCTAssertEqual(snapshot.totalActiveDays, 2)
+        XCTAssertEqual(snapshot.totalActiveDays, 1) // 同一天使用两台耳机只计一天
         XCTAssertEqual(snapshot.activeDeviceCount, 2)
         XCTAssertEqual(snapshot.summaries.first?.id, "A")
         XCTAssertEqual(snapshot.summaries.first?.totalMinutes ?? 0, 75, accuracy: 0.001)

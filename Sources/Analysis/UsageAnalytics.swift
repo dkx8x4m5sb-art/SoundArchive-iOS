@@ -53,94 +53,16 @@ enum UsageAnalytics {
     /// 取 `duration` 记录为使用时段，按「设备 + 开始分钟 + 时长」去重，
     /// 避免同一批数据经本地 ZIP 与云端备份各导入一次后被重复计数。
     static func sessions(from records: [ArchiveRecord]) -> [Session] {
-        var seen = Set<String>()
-        var result: [Session] = []
-        for record in records where record.metric == "duration" && record.value > 0 && record.timestamp > .distantPast {
-            let minuteKey = Int((record.timestamp.timeIntervalSince1970 / 60).rounded())
-            let key = "\(record.deviceID)|\(minuteKey)|\(Int(record.value.rounded()))"
-            guard seen.insert(key).inserted else { continue }
-            result.append(Session(id: key, deviceID: record.deviceID,
-                                  deviceName: record.deviceName,
-                                  start: record.timestamp, minutes: record.value))
-        }
-        return result.sorted { $0.start < $1.start }
+        sessions(fromValues: values(records))
     }
 
-    // MARK: - 设备汇总
+    private static func values(_ records: [ArchiveRecord]) -> [RecordValue] {
+        records.map { RecordValue(timestamp: $0.timestamp, deviceID: $0.deviceID, deviceName: $0.deviceName,
+                                  category: $0.category, metric: $0.metric, value: $0.value) }
+    }
 
     static func deviceSummaries(records: [ArchiveRecord], devices: [ArchiveDevice]) -> [DeviceSummary] {
-        let valid = records.filter { $0.timestamp > .distantPast }
-        let allSessions = sessions(from: valid)
-
-        var names: [String: String] = [:]
-        for device in devices { names[device.deviceID] = device.name }
-        for record in valid where !record.deviceID.isEmpty && !record.deviceName.isEmpty {
-            if names[record.deviceID] == nil { names[record.deviceID] = record.deviceName }
-        }
-
-        var deviceIDs = Set<String>()
-        for session in allSessions { deviceIDs.insert(session.deviceID) }
-        for record in valid where record.metric == "usage_day" { deviceIDs.insert(record.deviceID) }
-        for record in valid where record.metric == "accumulated_sound_pressure" { deviceIDs.insert(record.deviceID) }
-        for device in devices { deviceIDs.insert(device.deviceID) }
-        deviceIDs.remove("")
-
-        let groupedSessions = Dictionary(grouping: allSessions, by: \.deviceID)
-        let usageDays = deduplicatedDays(valid)
-        let badges = Dictionary(grouping: valid.filter { $0.category == "徽章" }, by: \.deviceID)
-
-        let summaries: [DeviceSummary] = deviceIDs.map { id in
-            let sessions = groupedSessions[id] ?? []
-            let total = sessions.reduce(0) { $0 + $1.minutes }
-            let days = usageDays[id]?.count ?? 0
-            let sessionDays = Set(sessions.map { Calendar.current.startOfDay(for: $0.start) }).count
-            let pressure = deduplicatedSum(valid, metric: "accumulated_sound_pressure", deviceID: id)
-            let viewTime = deduplicatedSum(valid, metric: "accumulated_view_time", deviceID: id)
-            let name = names[id].flatMap { $0.isEmpty ? nil : $0 } ?? "未知设备"
-            return DeviceSummary(
-                id: id,
-                name: name,
-                totalMinutes: total,
-                sessionCount: sessions.count,
-                activeDays: max(days, sessionDays),
-                firstUsed: sessions.first?.start,
-                lastUsed: sessions.last?.start,
-                avgMinutes: sessions.isEmpty ? 0 : total / Double(sessions.count),
-                longestMinutes: sessions.map(\.minutes).max() ?? 0,
-                pressureTotal: pressure.total,
-                pressurePoints: pressure.count,
-                viewMinutes: viewTime.total,
-                badgeCount: badges[id]?.count ?? 0
-            )
-        }
-        return summaries.sorted {
-            if $0.totalMinutes != $1.totalMinutes { return $0.totalMinutes > $1.totalMinutes }
-            return $0.name < $1.name
-        }
-    }
-
-    /// 每日使用记录（`usage_day`），按设备 + 日期去重。
-    private static func deduplicatedDays(_ records: [ArchiveRecord]) -> [String: Set<Date>] {
-        var result: [String: Set<Date>] = [:]
-        for record in records where record.metric == "usage_day" {
-            let day = Calendar.current.startOfDay(for: record.timestamp)
-            result[record.deviceID, default: []].insert(day)
-        }
-        return result
-    }
-
-    /// 累计型指标（声音压力、聆听快照）跨来源去重求和。
-    private static func deduplicatedSum(_ records: [ArchiveRecord], metric: String, deviceID: String) -> (total: Double, count: Int) {
-        var seen = Set<String>()
-        var total = 0.0
-        var count = 0
-        for record in records where record.metric == metric && record.deviceID == deviceID && record.value > 0 {
-            let key = "\(Int(record.timestamp.timeIntervalSince1970))|\(Int(record.value.rounded()))"
-            guard seen.insert(key).inserted else { continue }
-            total += record.value
-            count += 1
-        }
-        return (total, count)
+        deviceSummaries(records: values(records), devices: devices.map { DeviceValue(id: $0.deviceID, name: $0.name) })
     }
 
     // MARK: - 趋势
@@ -148,10 +70,7 @@ enum UsageAnalytics {
     static func dailyMinutes(_ sessions: [Session], deviceID: String? = nil, days: Int = 30) -> [DailyPoint] {
         let calendar = Calendar.current
         let filtered = deviceID == nil ? sessions : sessions.filter { $0.deviceID == deviceID }
-        var buckets: [Date: Double] = [:]
-        for session in filtered {
-            buckets[calendar.startOfDay(for: session.start), default: 0] += session.minutes
-        }
+        let buckets = ListeningReport.dayBuckets(filtered, calendar: calendar)
         guard days > 0 else {
             return buckets.map { DailyPoint(id: $0.key, minutes: $0.value) }.sorted { $0.id < $1.id }
         }
@@ -167,9 +86,9 @@ enum UsageAnalytics {
         let calendar = Calendar.current
         let filtered = deviceID == nil ? sessions : sessions.filter { $0.deviceID == deviceID }
         var buckets: [Date: Double] = [:]
-        for session in filtered {
-            if let start = calendar.dateInterval(of: .month, for: session.start)?.start {
-                buckets[start, default: 0] += session.minutes
+        for (date, minutes) in ListeningReport.dayBuckets(filtered, calendar: calendar) {
+            if let start = calendar.dateInterval(of: .month, for: date)?.start {
+                buckets[start, default: 0] += minutes
             }
         }
         return buckets.map { MonthlyPoint(id: $0.key, minutes: $0.value) }.sorted { $0.id < $1.id }
@@ -178,10 +97,10 @@ enum UsageAnalytics {
     static func weekdayMinutes(_ sessions: [Session]) -> [WeekdayPoint] {
         let calendar = Calendar.current
         var buckets = [Double](repeating: 0, count: 7)
-        for session in sessions {
-            let weekday = calendar.component(.weekday, from: session.start) // 1 = 周日
+        for (date, minutes) in ListeningReport.dayBuckets(sessions, calendar: calendar) {
+            let weekday = calendar.component(.weekday, from: date) // 1 = 周日
             let index = (weekday + 5) % 7 // 0 = 周一
-            buckets[index] += session.minutes
+            buckets[index] += minutes
         }
         let labels = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
         return (0..<7).map { WeekdayPoint(id: $0, label: labels[$0], minutes: buckets[$0]) }

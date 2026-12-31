@@ -114,7 +114,7 @@ extension UsageAnalytics {
     static func sessions(fromValues records: [RecordValue]) -> [Session] {
         var seen = Set<String>()
         var result: [Session] = []
-        for record in records where record.metric == "duration" && record.value > 0 && record.timestamp > .distantPast {
+        for record in records where record.metric == "duration" && record.value > 0 && record.value <= 60 * 24 * 366 && record.timestamp > .distantPast {
             let minuteKey = Int((record.timestamp.timeIntervalSince1970 / 60).rounded())
             let key = "\(record.deviceID)|\(minuteKey)|\(Int(record.value.rounded()))"
             guard seen.insert(key).inserted else { continue }
@@ -128,7 +128,7 @@ extension UsageAnalytics {
     // MARK: - 设备汇总（值类型，单次遍历）
 
     static func deviceSummaries(records: [RecordValue], devices: [DeviceValue]) -> [DeviceSummary] {
-        let valid = records
+        let valid = records.filter { $0.timestamp > .distantPast }
         let allSessions = sessions(fromValues: valid)
 
         var names: [String: String] = [:]
@@ -137,7 +137,7 @@ extension UsageAnalytics {
             if names[record.deviceID] == nil { names[record.deviceID] = record.deviceName }
         }
 
-        var deviceIDs = Set<String>()
+        var deviceIDs = Set(devices.map(\.id))
         for session in allSessions { deviceIDs.insert(session.deviceID) }
 
         var daysByDevice: [String: Set<Date>] = [:]
@@ -167,6 +167,7 @@ extension UsageAnalytics {
                         }
                     }
                 case "accumulated_view_time":
+                    deviceIDs.insert(id)
                     if record.value > 0 {
                         let key = "\(Int(record.timestamp.timeIntervalSince1970))|\(Int(record.value.rounded()))"
                         if viewSeen[id, default: []].insert(key).inserted {
@@ -186,15 +187,14 @@ extension UsageAnalytics {
         let summaries: [DeviceSummary] = deviceIDs.map { id in
             let deviceSessions = groupedSessions[id] ?? []
             let total = deviceSessions.reduce(0) { $0 + $1.minutes }
-            let dayCount = daysByDevice[id]?.count ?? 0
-            let sessionDays = Set(deviceSessions.map { calendar.startOfDay(for: $0.start) }).count
+            let usageDays = (daysByDevice[id] ?? []).union(ListeningReport.dayBuckets(deviceSessions).keys)
             let name = names[id].flatMap { $0.isEmpty ? nil : $0 } ?? "未知设备"
             return DeviceSummary(
                 id: id,
-                name: name,
+                name: SonyModel.name(name),
                 totalMinutes: total,
                 sessionCount: deviceSessions.count,
-                activeDays: max(dayCount, sessionDays),
+                activeDays: usageDays.count,
                 firstUsed: deviceSessions.first?.start,
                 lastUsed: deviceSessions.last?.start,
                 avgMinutes: deviceSessions.isEmpty ? 0 : total / Double(deviceSessions.count),
@@ -273,6 +273,16 @@ extension UsageAnalytics {
         return result
     }
 
+    // 跨设备按自然日去重，包含只有使用日标记、没有时段的日期。
+    static func activeDayCount(_ records: [RecordValue], _ sessions: [Session]) -> Int {
+        let calendar = Calendar.current
+        var days = Set(ListeningReport.dayBuckets(sessions).keys)
+        for item in records where item.metric == "usage_day" && item.timestamp > .distantPast {
+            days.insert(calendar.startOfDay(for: item.timestamp))
+        }
+        return days.count
+    }
+
     // MARK: - 快照构建
 
     static func buildSnapshot(records: [RecordValue], devices: [DeviceValue]) -> Snapshot {
@@ -282,7 +292,7 @@ extension UsageAnalytics {
         return Snapshot(
             totalMinutes: allSessions.reduce(0) { $0 + $1.minutes },
             totalSessions: allSessions.count,
-            totalActiveDays: summaries.reduce(0) { $0 + $1.activeDays },
+            totalActiveDays: activeDayCount(valid, allSessions),
             activeDeviceCount: summaries.filter { $0.sessionCount > 0 || $0.activeDays > 0 }.count,
             sessions: allSessions,
             summaries: summaries,
@@ -296,11 +306,10 @@ extension UsageAnalytics {
     static func buildOverallTotals(records: [RecordValue], devices: [DeviceValue]) -> OverallTotals {
         let valid = records.filter { $0.timestamp > .distantPast }
         let allSessions = sessions(fromValues: valid)
-        let summaries = deviceSummaries(records: valid, devices: devices)
         return OverallTotals(
             totalMinutes: allSessions.reduce(0) { $0 + $1.minutes },
             sessionCount: allSessions.count,
-            activeDays: summaries.reduce(0) { $0 + $1.activeDays },
+            activeDays: activeDayCount(valid, allSessions),
             lastUsed: allSessions.last?.start
         )
     }
