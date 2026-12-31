@@ -6,6 +6,7 @@ struct SoundArchiveApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                .environment(\.locale, Locale(identifier: "zh_CN"))
         }
         .modelContainer(for: [ArchiveRecord.self, ArchiveDevice.self, ImportSession.self])
     }

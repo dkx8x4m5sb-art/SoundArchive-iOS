@@ -32,12 +32,6 @@ struct CloudBackupSyncView: View {
     var body: some View {
         List {
             Section {
-                Label("云端备份（只读）", systemImage: "icloud.and.arrow.down").font(.headline)
-                Text("登录 Sony 账号后读取你在 Sound Connect 中的云端备份并导入本机档案。只向索尼云端发送只读 GET 请求，不会上传、修改或覆盖云端备份。")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-
-            Section {
                 if let account = session.currentAccount {
                     NavigationLink {
                         SonyAccountManagerView()
@@ -121,7 +115,7 @@ struct CloudBackupSyncView: View {
                     Text("同步会下载「Safe Listening 备份」与「Your Headphones 备份」，解析 Realm 数据库后写入本机档案。已存在的记录自动跳过，重复同步不会重复计数。BRIR 空间音频参数备份目前只列出、不解析。")
                         .font(.caption).foregroundStyle(.secondary)
                     if lastSyncAt > 0 {
-                        Text("上次同步：\(Date(timeIntervalSince1970: lastSyncAt).formatted(.dateTime.year().month().day().hour().minute()))")
+                        Text("上次同步：\(ArchiveFormat.dayTime(Date(timeIntervalSince1970: lastSyncAt)))")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 } header: {

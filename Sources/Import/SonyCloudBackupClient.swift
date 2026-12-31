@@ -26,7 +26,7 @@ struct SonyCloudBackupMedia: Identifiable, Hashable, Sendable {
     var detail: String {
         var parts = [key]
         if let modifiedAt {
-            parts.append("修改于 \(modifiedAt.formatted(.dateTime.year().month().day().hour().minute()))")
+            parts.append("修改于 \(ArchiveFormat.dayTime(modifiedAt))")
         }
         return parts.joined(separator: " · ")
     }
