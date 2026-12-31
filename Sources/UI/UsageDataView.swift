@@ -605,12 +605,13 @@ private struct MetricTimelineView: View {
                 }
                 VStack(alignment: .leading, spacing: 10) {
                     Text("原始数据").font(.headline)
-                    ForEach(metric.records.sorted { $0.timestamp > $1.timestamp }.prefix(300)) { record in
+                    let recentRecords = Array(metric.records.sorted { $0.timestamp > $1.timestamp }.prefix(300))
+                    ForEach(Array(recentRecords.enumerated()), id: \.offset) { _, record in
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(ArchiveFormat.dayTime(record.timestamp))
                                     .font(.subheadline.weight(.medium))
-                                Text(record.deviceName.isEmpty ? record.source : record.deviceName)
+                                Text(record.deviceName.isEmpty ? (record.deviceID.isEmpty ? "未知设备" : record.deviceID) : record.deviceName)
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
