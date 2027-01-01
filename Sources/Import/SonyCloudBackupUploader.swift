@@ -43,7 +43,7 @@ struct SonyCloudBackupUploader: Sendable {
     }
 
     func recoverMetadata(account: String, key: String, cloud: Data?, accessToken: String,
-                         validate: () async throws -> Void) async throws {
+                         validate: ArchiveValidation) async throws {
         guard SonyBackupDomain(rawValue: key) != nil else { throw ArchiveSyncError.unavailable }
         let file = receipt(account: account, key: key)
         guard FileManager.default.fileExists(atPath: file.path) else { return }
@@ -63,7 +63,7 @@ struct SonyCloudBackupUploader: Sendable {
     }
 
     func upload(data: Data, key: String, account: String, accessToken: String, creating: Bool = false,
-                validate: () async throws -> Void) async throws {
+                validate: ArchiveValidation) async throws {
         guard !data.isEmpty else { throw SonyCloudBackupError.emptyUpload }
         guard data.count <= Self.maxUploadBytes else { throw SonyCloudBackupError.tooLarge(data.count) }
         guard SonyBackupDomain(rawValue: key) != nil else { throw ArchiveSyncError.unavailable }
