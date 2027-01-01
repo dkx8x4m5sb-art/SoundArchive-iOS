@@ -30,40 +30,43 @@ enum ModelIntegrity {
 }
 
 enum StagePart: Int, CaseIterable, Sendable {
-    case voice, bass, drums, band
+    case voice, bass, drums, band, guitar, piano
 
-    var name: String { ["人声", "贝斯", "鼓组", "其他乐器"][rawValue] }
-    var layer: String { ["中置", "低频", "瞬态", "侧声与伴奏"][rawValue] }
-    var symbol: String { ["mic.fill", "speaker.wave.2.fill", "waveform", "pianokeys"][rawValue] }
+    var name: String { ["人声", "贝斯", "鼓组", "其他乐器", "吉他", "钢琴"][rawValue] }
+    var layer: String { ["中置", "低频", "瞬态", "侧声与伴奏", "吉他", "钢琴"][rawValue] }
+    var symbol: String { ["mic.fill", "speaker.wave.2.fill", "waveform", "music.note.list", "guitars.fill", "pianokeys"][rawValue] }
 }
 
 struct StageMix: Sendable {
-    var levels: [Float] = [1, 1, 1, 1]
-    var angles: [Double] = [0, -30, 28, 0]
+    var levels: [Float] = [1, 1, 1, 1, 1, 1]
+    var angles: [Double] = [0, -30, 28, 0, -108, 108]
     var solo: StagePart?
+    var muted: Set<StagePart> = []
 
     func gain(_ part: StagePart) -> Float {
-        if let solo, solo != part { return 0 }
+        if let solo { return solo == part ? levels[part.rawValue] : 0 }
+        if muted.contains(part) { return 0 }
         return levels[part.rawValue]
     }
 
-    // 六个同步的单声道声源。鼓组保留窄立体声，伴奏保持宽立体声。
-    static let parts: [StagePart] = [.voice, .bass, .drums, .drums, .band, .band]
+    // 同步的单声道声源。鼓组保留窄立体声，伴奏保持宽立体声。
+    static let parts: [StagePart] = [.voice, .bass, .drums, .drums, .band, .band, .guitar, .guitar, .piano, .piano]
     func offset(_ channel: Int, width: Double) -> Double {
         let span = width / 2
-        let stereo = [0.0, 0, -0.22, 0.22, -1.0, 1.0]
+        let stereo = [0.0, 0, -0.22, 0.22, -1.0, 1.0, -0.16, 0.16, -0.16, 0.16]
         return angles[Self.parts[channel].rawValue] + stereo[channel] * span
     }
 }
 
 final class ModelTransfer: NSObject, URLSessionDownloadDelegate {
     let progress: StemSeparator.Progress
-    init(progress: @escaping StemSeparator.Progress) { self.progress = progress }
+    let size: Int
+    init(size: Int, progress: @escaping StemSeparator.Progress) { self.size = size; self.progress = progress }
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didWriteData bytesWritten: Int64, totalBytesWritten total: Int64, totalBytesExpectedToWrite expected: Int64) {
         if total / 524288 != (total - bytesWritten) / 524288 {
-            progress("下载模型", Double(total) / 104599040)
+            progress("下载模型", Double(total) / Double(size))
         }
     }
 }
@@ -73,7 +76,10 @@ enum StemSeparator {
 
     static var hasModel: Bool { FileManager.default.fileExists(atPath: CoreMLStems.compiled.path) }
 
-    static func removeModel() {
+    static var hasSix: Bool { FileManager.default.fileExists(atPath: CoreMLStems.sixCompiled.path) }
+
+    static func removeModel(six: Bool) {
+        if six { try? FileManager.default.removeItem(at: CoreMLStems.sixCompiled); return }
         try? FileManager.default.removeItem(at: CoreMLStems.compiled)
         try? FileManager.default.removeItem(at: CoreMLStems.legacy)
     }
@@ -82,7 +88,7 @@ enum StemSeparator {
         guard clip.kind == .original, let first = clip.channels.first, first.frameLength > 0 else {
             throw LabError.separation
         }
-        let buffers = try StageMix.parts.map { _ -> AVAudioPCMBuffer in
+        let buffers = try StageMix.parts.prefix(kind == .six ? 10 : 6).map { _ -> AVAudioPCMBuffer in
             guard let buffer = AVAudioPCMBuffer(pcmFormat: first.format, frameCapacity: first.frameLength) else {
                 throw LabError.separation
             }
@@ -93,24 +99,25 @@ enum StemSeparator {
         return SpatialClip(buffers, title: clip.title, kind: kind)
     }
 
-    static func separate(_ clip: SpatialClip, allowDownload: Bool,
+    static func separate(_ clip: SpatialClip, allowDownload: Bool, six: Bool = false,
                          progress: @escaping Progress) async throws -> SpatialClip {
-        if !hasModel {
+        let compiled = six ? CoreMLStems.sixCompiled : CoreMLStems.compiled
+        if !(six ? hasSix : hasModel) {
             guard allowDownload else { throw SeparationIssue("请先下载 Core ML 模型。") }
             progress("下载模型", 0)
-            try await CoreMLStems.install(progress: progress)
+            try await CoreMLStems.install(six: six, progress: progress)
         }
         try Task.checkCancellation()
         progress("加载 Core ML 模型", 0)
         let config = MLModelConfiguration()
         config.computeUnits = .cpuOnly
         let engine: MLModel
-        do { engine = try MLModel(contentsOf: CoreMLStems.compiled, configuration: config) }
+        do { engine = try MLModel(contentsOf: compiled, configuration: config) }
         catch {
-            try? FileManager.default.removeItem(at: CoreMLStems.compiled)
+            try? FileManager.default.removeItem(at: compiled)
             throw SeparationIssue("Core ML 加载失败 · " + String(error.localizedDescription.prefix(180)))
         }
-        let result = try allocate(clip, kind: .model)
+        let result = try allocate(clip, kind: six ? .six : .model)
         let total = Int(clip.channels[0].frameLength)
         let rate = Int(clip.channels[0].format.sampleRate.rounded())
         let overlap = rate
@@ -126,11 +133,11 @@ enum StemSeparator {
             }
             progress("Core ML 分离声部", Double(base) / Double(total))
             let stems = try autoreleasepool {
-                try CoreMLStems.predict(engine, left: samples(0), right: samples(clip.channels.count - 1), rate: rate)
+                try CoreMLStems.predict(engine, left: samples(0), right: samples(clip.channels.count - 1), rate: rate, six: six)
             }
             try Task.checkCancellation()
-            for (index, first) in [6, 2, 0, 4].enumerated() {
-                let channel = [0, 1, 2, 4][index]
+            for (index, first) in (six ? [6, 2, 0, 4, 8, 10] : [6, 2, 0, 4]).enumerated() {
+                let channel = [0, 1, 2, 4, 6, 8][index]
                 try blend(stems[first], stems[first+1], into: result, channel: channel, start: start,
                           overlap: start == 0 ? 0 : overlap)
             }

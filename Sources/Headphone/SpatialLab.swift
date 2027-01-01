@@ -40,6 +40,7 @@ final class SpatialLab {
     private(set) var progress = 0.0
     private(set) var progressName = ""
     private(set) var modelReady = false
+    private(set) var sixReady = false
     private(set) var outputName = ""
     private(set) var spatialEnabled = false
     private(set) var source: Mode?
@@ -122,7 +123,7 @@ final class SpatialLab {
 
     func open() {
         routeChanged()
-        modelReady = StemSeparator.hasModel
+        modelReady = StemSeparator.hasModel; sixReady = StemSeparator.hasSix
         if clip == nil && !loading { load(nil) }
     }
 
@@ -141,11 +142,11 @@ final class SpatialLab {
         }
     }
 
-    func separate(model: Bool, download: Bool = false) {
+    func separate(model: Bool, download: Bool = false, six: Bool = false) {
         guard !loading, let input = original else { return }
         process(model ? "准备模型" : "分析频谱") { update in
             if model {
-                do { return try await StemSeparator.separate(input, allowDownload: download, progress: update) }
+                do { return try await StemSeparator.separate(input, allowDownload: download, six: six, progress: update) }
                 catch {
                     try Task.checkCancellation()
                     let reason: String
@@ -171,11 +172,11 @@ final class SpatialLab {
         message = ""
     }
 
-    func removeModel() {
+    func removeModel(six: Bool) {
         guard !loading else { return }
-        StemSeparator.removeModel()
-        modelReady = StemSeparator.hasModel
-        if modelReady { message = "暂时无法清除模型。" }
+        StemSeparator.removeModel(six: six)
+        modelReady = StemSeparator.hasModel; sixReady = StemSeparator.hasSix
+        if (six ? sixReady : modelReady) { message = "暂时无法清除模型。" }
     }
 
     private func process(_ label: String,
@@ -201,7 +202,7 @@ final class SpatialLab {
                 if operation == id {
                     loading = false
                     cancelling = false
-                    modelReady = StemSeparator.hasModel
+                    modelReady = StemSeparator.hasModel; sixReady = StemSeparator.hasSix
                     loadTask = nil
                 }
             }

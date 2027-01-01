@@ -12,17 +12,26 @@ enum CoreMLStems {
         ("Data/com.apple.CoreML/weights/weight.bin",104599040,"508b3a0e3f9fd69db1e252ee120d5fc5cff742cad4a3bea9ccab42248f80efb3")
     ]
 
-    static func install(progress: @escaping StemSeparator.Progress) async throws {
-        let base = "https://huggingface.co/mlboydaisuke/HTDemucs-CoreML/resolve/730418d2866d3028d97401b6a4707ef483570fc7/HTDemucs_SourceSeparation_F32.mlpackage/"
+    static let sixCompiled = root.appendingPathComponent("HTDemucs6-f7f11bf.mlmodelc", isDirectory: true)
+    static let sixFiles: [(String, Int, String)] = [
+        ("Manifest.json",617,"b807b2a4f902c3a42e5c7cca1cc85541c3e1afdbd6865b8d1d5bda376b3c48c4"),
+        ("Data/com.apple.CoreML/model.mlmodel",627359,"af1a4646165cbc37ab20d9d133e824974946a25c047569c9266f1dea1cfae917"),
+        ("Data/com.apple.CoreML/weights/weight.bin",76492120,"dbd1f866f3cf590563ed72aebff3c7fc6d7f7a022b874d792fe486854ec1054f")
+    ]
+
+    static func install(six: Bool, progress: @escaping StemSeparator.Progress) async throws {
+        let base = six ?
+            "https://huggingface.co/GOVO/HTDemucs_6S_CoreML/resolve/f7f11bf599d5aa5fd5af0355ea7bffec72c0b7b8/HTDemucs_6S_Split_F16.mlpackage/" :
+            "https://huggingface.co/mlboydaisuke/HTDemucs-CoreML/resolve/730418d2866d3028d97401b6a4707ef483570fc7/HTDemucs_SourceSeparation_F32.mlpackage/"
         let fm = FileManager.default
         let package = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mlpackage", isDirectory: true)
         defer { try? fm.removeItem(at: package) }
-        for (path, size, sha) in files {
+        for (path, size, sha) in (six ? sixFiles : files) {
             try Task.checkCancellation()
             let target = package.appendingPathComponent(path)
             try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             let (url, response) = try await URLSession.shared.download(from: URL(string: base + path)!,
-                                                                       delegate: ModelTransfer(progress: progress))
+                                                                       delegate: ModelTransfer(size: size, progress: progress))
             defer { try? fm.removeItem(at: url) }
             guard (response as? HTTPURLResponse)?.statusCode == 200 else {
                 throw SeparationIssue("Core ML 模型下载失败，请检查网络。")
@@ -36,7 +45,7 @@ enum CoreMLStems {
         defer { try? fm.removeItem(at: folder) }
         try Task.checkCancellation()
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
-        try fm.moveItem(at: folder, to: compiled)
+        try fm.moveItem(at: folder, to: six ? sixCompiled : compiled)
         try? fm.removeItem(at: legacy)
     }
 
@@ -101,7 +110,7 @@ enum CoreMLStems {
         }
     }
 
-    static func predict(_ model: MLModel, left: [Float], right: [Float], rate: Int) throws -> [[Float]] {
+    static func predict(_ model: MLModel, left: [Float], right: [Float], rate: Int, six: Bool) throws -> [[Float]] {
         let count = Int((Double(left.count) * 44100 / Double(rate)).rounded(.up))
         guard count > 0, count <= frames else { throw LabError.separation }
         let pad = (frames - count) / 2
@@ -123,9 +132,12 @@ enum CoreMLStems {
         }
         let features = try MLDictionaryFeatureProvider(dictionary: ["audio_waveform":wave, "spectral_magnitude":spectrum])
         let prediction = try model.prediction(from: features)
+        let channels = six ? 12 : 8
+        let frequencyShape: [NSNumber] = [1,NSNumber(value: channels * 2),2048,336]
+        let timeShape: [NSNumber] = [1,NSNumber(value: channels),343980]
         guard let f = prediction.featureValue(for: "freq_output")?.multiArrayValue,
               let t = prediction.featureValue(for: "time_output")?.multiArrayValue,
-              f.shape == [1,16,2048,336], t.shape == [1,8,343980],
+              f.shape == frequencyShape, t.shape == timeShape,
               f.dataType == .float16, t.dataType == .float16 else {
             throw SeparationIssue("Core ML 输出格式不匹配。")
         }
@@ -134,8 +146,8 @@ enum CoreMLStems {
         let time = t.dataPointer.assumingMemoryBound(to: Float16.self)
         defer { withExtendedLifetime((f,t)) {} }
         var result = [[Float]]()
-        // 模型声道顺序为鼓、贝斯、伴奏、人声，每组先左后右。
-        for channel in 0..<8 {
+        // 模型声道顺序为鼓、贝斯、伴奏、人声，六声部另有吉他和钢琴，每组先左后右。
+        for channel in 0..<channels {
             let restored = try inverse { h,b in
                 let at = channel * 2 * fs[1] + b * fs[2] + h * fs[3]
                 return (Float(freq[at]), Float(freq[at + fs[1]]))

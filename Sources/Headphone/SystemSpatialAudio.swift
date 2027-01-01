@@ -31,6 +31,7 @@ final class SystemSpatialFile: Sendable {
         let count = Int(clip.channels[0].frameLength)
         let vocal = mix.gain(.voice), bass = mix.gain(.bass)
         let drums = mix.gain(.drums), band = mix.gain(.band)
+        let guitar = mix.gain(.guitar), piano = mix.gain(.piano)
         let alpha = 1 - expf(-2 * .pi * 100 / Float(rate))
         var sub: Float = 0
         for start in stride(from: 0, to: count, by: 8192) {
@@ -49,6 +50,12 @@ final class SystemSpatialFile: Sendable {
                     dst[3][i] = 0.18 * sub
                     dst[4][i] = 0.36 * input[4][j] * band
                     dst[5][i] = 0.36 * input[5][j] * band
+                    if clip.kind == .six {
+                        dst[0][i] += 0.29 * guitar * input[6][j] + 0.16 * piano * input[8][j]
+                        dst[1][i] += 0.16 * guitar * input[7][j] + 0.29 * piano * input[9][j]
+                        dst[4][i] += 0.38 * guitar * input[6][j]
+                        dst[5][i] += 0.38 * piano * input[9][j]
+                    }
                 }
             } else {
                 for channel in input.indices {

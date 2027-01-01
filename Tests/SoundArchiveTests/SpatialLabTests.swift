@@ -231,6 +231,35 @@ extension SpatialLabTests {
     }
 
     #if targetEnvironment(simulator)
+    func testCoreMLSixStemInferenceOnSimulator() async throws {
+        let result = try await StemSeparator.separate(fixture(), allowDownload: true, six: true) { _, _ in }
+        XCTAssertEqual(result.kind, .six)
+        XCTAssertEqual(result.channels.count, 10)
+        for part in [StagePart.guitar, .piano] {
+            var mix = StageMix()
+            mix.muted.insert(part)
+            XCTAssertEqual(mix.gain(part), 0)
+            mix.solo = part
+            XCTAssertEqual(mix.gain(part), 1)
+            XCTAssertEqual(mix.gain(.voice), 0)
+            let first = try XCTUnwrap(StageMix.parts.firstIndex(of: part))
+            var energy: Float = 0
+            for channel in first...(first+1) {
+                let data = result.channels[channel].floatChannelData![0]
+                for i in 0..<24031 { energy += data[i]*data[i] }
+            }
+            XCTAssertTrue(energy.isFinite)
+            XCTAssertGreaterThan(energy, 0)
+            for channel in first...(first+1) { result.channels[channel].floatChannelData![0][100] = 0.5 }
+            let file = try SystemSpatialFile.prepare(result, mix: mix)
+            let reader = try AVAudioFile(forReading: file.url)
+            let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: reader.processingFormat, frameCapacity: 1024))
+            try reader.read(into: pcm)
+            XCTAssertGreaterThan(pcm.floatChannelData![part == .guitar ? 4 : 5][100], 0.1)
+            withExtendedLifetime(file) {}
+        }
+    }
+
     func testCoreMLFourStemInferenceOnSimulator() async throws {
         // 仅模拟器用合成波形验证真正的神经网络路径，绝不接受快速分层替代。
         let input = try fixture()

@@ -60,10 +60,10 @@ final class SpatialClip: @unchecked Sendable {
     let channels: [AVAudioPCMBuffer]
     let title: String
 
-    enum Kind: Sendable { case demo, original, quick, model }
+    enum Kind: Sendable { case demo, original, quick, model, six }
     let kind: Kind
     let notice: String
-    var split: Bool { kind == .model || kind == .quick }
+    var split: Bool { kind == .model || kind == .six || kind == .quick }
 
     init(_ channels: [AVAudioPCMBuffer], title: String, kind: Kind = .original, notice: String = "") {
         self.notice = notice

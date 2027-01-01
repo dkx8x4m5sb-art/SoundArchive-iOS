@@ -9,6 +9,7 @@ struct SpatialLabView: View {
     @State private var picker = false
     @State private var confirmDownload = false
     @State private var showModel = false
+    @State private var downloadSix = false
 
     var body: some View {
         List {
@@ -24,7 +25,7 @@ struct SpatialLabView: View {
                 if lab.renderer == .app {
                     SoundCompass(yaw: lab.direction.yaw, center: lab.center, fixed: lab.fixed,
                                  spread: (lab.clip?.channels.count ?? 0) > 1 ? lab.width : 0,
-                                 layers: lab.clip?.split == true ? lab.mix : nil)
+                                 layers: lab.clip?.split == true ? lab.mix : nil, six: lab.clip?.kind == .six)
                         .frame(maxWidth: .infinity).frame(height: 208)
                         .accessibilityHidden(true)
                     trackingControls
@@ -56,23 +57,29 @@ struct SpatialLabView: View {
                         if clip.kind != .quick {
                             Button("快速分层", systemImage: "waveform") { lab.separate(model: false) }
                         }
+                        if clip.kind != .six {
+                            Button(lab.sixReady ? "AI 六声部分离" : "下载六声部模型 · 77 MB", systemImage: "music.note.list") {
+                                if lab.sixReady { lab.separate(model: true, six: true) }
+                                else { downloadSix = true; confirmDownload = true }
+                            }
+                        }
                         if clip.kind != .model {
-                            Button(lab.modelReady ? "AI 四声部分离" : "下载模型并分离声部", systemImage: "square.stack.3d.up") {
-                                if lab.modelReady { lab.separate(model: true) } else { confirmDownload = true }
+                            Button(lab.modelReady ? "AI 四声部分离" : "下载四声部模型 · 105 MB", systemImage: "square.stack.3d.up") {
+                                if lab.modelReady { lab.separate(model: true) } else { downloadSix = false; confirmDownload = true }
                             }
                         }
                         if clip.split { Button("切回原始音频") { lab.restore() } }
                     }
-                    if lab.modelReady {
+                    if lab.modelReady || lab.sixReady {
                         Button("管理分离模型", systemImage: "internaldrive") { showModel = true }
                     }
                 }
             } header: { Text("试听与分析") } footer: {
-                Text("选择无保护的本地音乐即可分层。快速分层按频谱和声像估算，AI 尝试分离人声、贝斯、鼓和其他乐器。音频只在本机处理。最长 10 分钟且不超过 1,600 万帧。")
+                Text("选择无保护的本地音乐即可分层。快速分层按频谱和声像估算，AI 四声部分离人声、贝斯、鼓和其他乐器，六声部另分出吉他与钢琴。音频只在本机处理。最长 10 分钟且不超过 1,600 万帧。")
             }
 
             if let clip = lab.clip, clip.split && !lab.loading {
-                StemMixer(lab: lab, model: clip.kind == .model)
+                StemMixer(lab: lab, model: clip.kind != .quick, six: clip.kind == .six)
             }
             if lab.renderer == .app { spaceControls }
         }
@@ -96,14 +103,15 @@ struct SpatialLabView: View {
                 lab.load(url)
             }, onCancel: { picker = false })
         }
-        .confirmationDialog("下载约 105 MB 的分离模型？", isPresented: $confirmDownload, titleVisibility: .visible) {
-            Button("下载并分析") { lab.separate(model: true, download: true) }
+        .confirmationDialog(downloadSix ? "下载六声部模型（约 77 MB）？" : "下载四声部模型（约 105 MB）？", isPresented: $confirmDownload, titleVisibility: .visible) {
+            Button("下载并分析") { lab.separate(model: true, download: true, six: downloadSix) }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("从 Hugging Face 下载 HTDemucs 权重并缓存在本机。不会上传音乐。此版本需更换为 Core ML 模型，使用 CPU，可能耗时数分钟，请保持 App 在前台。")
+            Text("从 Hugging Face 下载 HTDemucs 权重并缓存在本机。不会上传音乐。Core ML 使用 CPU，可能耗时数分钟，请保持 App 在前台。")
         }
-        .confirmationDialog("HTDemucs · 约 105 MB", isPresented: $showModel, titleVisibility: .visible) {
-            Button("删除本机模型", role: .destructive) { lab.removeModel() }
+        .confirmationDialog("管理本机模型", isPresented: $showModel, titleVisibility: .visible) {
+            if lab.sixReady { Button("删除六声部模型", role: .destructive) { lab.removeModel(six: true) } }
+            if lab.modelReady { Button("删除四声部模型", role: .destructive) { lab.removeModel(six: false) } }
             Button("取消", role: .cancel) {}
         }
     }
@@ -111,6 +119,7 @@ struct SpatialLabView: View {
     private func layout(_ clip: SpatialClip) -> String {
         if clip.split {
             if lab.renderer == .system { return "5.1 混音" }
+            if clip.kind == .six { return "AI 六声部" }
             return clip.kind == .quick ? "快速分层" : "AI 四声部"
         }
         return clip.channels.count == 1 ? "单声道" : "立体声"
@@ -235,22 +244,29 @@ struct SpatialLabView: View {
 }
 
 private extension StagePart {
-    var tint: Color { [.pink, .indigo, .orange, .teal][rawValue] }
+    var tint: Color { [.pink, .indigo, .orange, .teal, .green, .purple][rawValue] }
 }
 
 private struct StemMixer: View {
     @Bindable var lab: SpatialLab
     let model: Bool
+    let six: Bool
 
     var body: some View {
         Section {
-            ForEach(StagePart.allCases, id: \.self) { part in
+            ForEach(StagePart.allCases.prefix(six ? 6 : 4), id: \.self) { part in
                 let name = model ? part.name : part.layer
                 let index = part.rawValue
                 VStack(spacing: 8) {
                     HStack {
                         Label(name, systemImage: part.symbol).foregroundStyle(part.tint)
                         Spacer()
+                        Button {
+                            if lab.mix.muted.contains(part) { lab.mix.muted.remove(part) }
+                            else { lab.mix.muted.insert(part) }
+                        } label: {
+                            Image(systemName: lab.mix.muted.contains(part) ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        }.buttonStyle(.borderless).accessibilityLabel(lab.mix.muted.contains(part) ? "取消静音" : "静音")
                         Button(lab.mix.solo == part ? "取消独听" : "独听") {
                             lab.mix.solo = lab.mix.solo == part ? nil : part
                         }.buttonStyle(.bordered).controlSize(.small)
@@ -271,7 +287,7 @@ private struct StemMixer: View {
                 .font(.subheadline).monospacedDigit().tint(part.tint).padding(.vertical, 5)
                 .disabled(lab.renderer == .system && lab.active)
             }
-        } header: { Text(model ? "AI 四声部" : "快速分层") } footer: {
+        } header: { Text(six ? "AI 六声部" : (model ? "AI 四声部" : "快速分层")) } footer: {
             Text(lab.renderer == .app ? "调节各层的音量与方向，独听可检查分离效果。" :
                     "系统模式采用固定 5.1 布局，停止播放后可更改混音。")
         }
@@ -284,6 +300,7 @@ private struct SoundCompass: View {
     let fixed: Bool
     let spread: Double
     let layers: StageMix?
+    let six: Bool
 
     var body: some View {
         ZStack {
@@ -297,7 +314,7 @@ private struct SoundCompass: View {
                 Image(systemName: "headphones").font(.system(size: 34, weight: .medium))
             }.offset(y: -7).rotationEffect(.degrees(yaw))
             if let layers {
-                ForEach(StagePart.allCases, id: \.self) { part in
+                ForEach(StagePart.allCases.prefix(six ? 6 : 4), id: \.self) { part in
                     let angle = layers.angles[part.rawValue]
                     if part == .band && spread > 20 {
                         marker(part.symbol, part.tint, angle - spread / 2, 86).opacity(layers.gain(part) > 0 ? 1 : 0.25)
