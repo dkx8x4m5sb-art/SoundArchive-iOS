@@ -51,6 +51,19 @@ final class DeviceMusicTests: XCTestCase {
         XCTAssertEqual(settings.request(.touch, value: 0xff, side: 0).first, [0xf8,3,2,0xff,0x20])
     }
 
+    func testCSVHistoryHandlesQuotesTimeUnitsAndMissingFields() throws {
+        let csv = "\u{feff}Song Name,Artist Name,Event Start Timestamp,Play Duration Milliseconds\r\n\"A, \"\"B\"\"\",X,2026-12-31T18:00:00.000Z,42000\r\n"
+        let plays = try MusicEvent.parseCSV(Data(csv.utf8))
+        XCTAssertEqual(plays.first?.title, "A, \"B\"")
+        XCTAssertEqual(plays.first?.seconds, 42)
+        XCTAssertEqual(plays.first?.source, "Apple Music")
+        let table = "歌曲名,歌手,专辑,播放时间,播放时长秒\nA,X,Y,2026-12-31 18:30:00,75\nB,X,Y,2026-12-31 18:30:00,"
+        let rows = try MusicEvent.parseCSV(Data(table.utf8))
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.seconds, 75)
+        XCTAssertThrowsError(try MusicEvent.parseCSV(Data("\"broken".utf8)))
+    }
+
     @MainActor
     func testSongHistoryAndRepeatedImport() async throws {
         let data = Data(#"""

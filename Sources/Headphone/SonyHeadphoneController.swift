@@ -119,6 +119,7 @@ final class SonyHeadphoneController {
     @ObservationIgnored private var functions: Set<UInt8>?
     private(set) var colorCode: UInt8?
     private(set) var settings = DeviceSettings()
+    @ObservationIgnored private var settingsRequested = false
     @ObservationIgnored private var settingTimer: Task<Void, Never>?
     private var colorKey: String {
         "soundarchive.lastColor." + SonyModel.name(connectedName.isEmpty ? preferredAccessoryModel : connectedModelNumber,
@@ -134,6 +135,7 @@ final class SonyHeadphoneController {
 
     func refreshSettings() {
         guard state.isConnected else { return }
+        settingsRequested = true
         if functions == nil { send(MDRMessage.getSupportedFunctions) }
         for query in settings.queries { send(query) }
     }
@@ -367,6 +369,7 @@ final class SonyHeadphoneController {
         functions = nil
         settingTimer?.cancel()
         settings = DeviceSettings()
+        settingsRequested = false
         colorCode = nil
         eqConfirmation?.cancel()
         eqConfirmation = nil
@@ -685,6 +688,7 @@ final class SonyHeadphoneController {
                 functions = supported
                 settings.functions = supported
                 refreshBattery()
+                if settingsRequested { refreshSettings() }
             }
         case 0x13, 0x15:
             if let online = MDRMessage.parseEarbudConnection(frame.payload) {

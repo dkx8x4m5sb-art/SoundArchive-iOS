@@ -1,4 +1,7 @@
 import SwiftUI
+import AVKit
+import Combine
+import AVFAudio
 
 struct DeviceSettingsView: View {
     @State private var device = SonyHeadphoneController.shared
@@ -40,6 +43,7 @@ struct DeviceSettingsView: View {
                     } else {
                         guide("蓝牙连接质量", "此连接未返回可独立调节的优先模式。请在 Sound Connect 的连接设置中选择声音质量优先或稳定连接优先。")
                     }
+                    AudioOutputRow()
                     guide("耳机连接设置", "Classic Audio 和 LE Audio 取决于耳机、手机与固件。请在 Sound Connect 的耳机连接设置中查看支持的模式，切换后可能需要重新配对。")
                     guide("Auto Switch", "需要支持自动切换的 Sony 扬声器与耳机。在 Sound Connect 中添加两台设备，再进入 Auto Switch 进行关联。")
                 }
@@ -95,7 +99,8 @@ struct DeviceSettingsView: View {
     private func touchRow(_ index: Int) -> some View {
         let names: [UInt8: String] = [0:"环境声控制", 0x35:"环境声与快速访问", 0x10:"音量控制",
                                       0x20:"播放控制", 0x30:"语音助手", 0x36:"快速访问", 0xff:"未分配"]
-        return Picker(index == 0 ? "左耳触控" : "右耳触控", selection: Binding(get: { settings.touch[index] }, set: { value in
+        let current = settings.touch[index]
+        return Picker(index == 0 ? "左耳触控" : "右耳触控", selection: Binding(get: { current }, set: { value in
             device.changeSetting(.touch, value: value, side: index)
         })) {
             ForEach(settings.choices[index], id: \.self) { code in
@@ -104,11 +109,24 @@ struct DeviceSettingsView: View {
         }.disabled(locked)
     }
 
+    private static let guides = [
+        "360 Reality Audio 设置": "https://www.sony.com/electronics/support/headphones-wired-headphones/articles/00233342",
+        "蓝牙连接质量": "https://helpguide.sony.net/mdr/2963/v1/zh-cn/contents/TP1000781834.html",
+        "耳机连接设置": "https://helpguide.sony.net/mdr/2963/v1/zh-cn/contents/TP1001273391.html",
+        "Auto Switch": "https://helpguide.sony.net/mdr/2963/v1/zh-cn/contents/TP1001849496.html"
+    ]
+
     private func guide(_ title: String, _ detail: String) -> some View {
         NavigationLink {
             List {
                 Section("在 Sony | Sound Connect 中完成") {
                     Text(detail)
+                    if let link = Self.guides[title], let url = URL(string: link) {
+                        Link("查看 Sony 官方说明", destination: url)
+                    }
+                    if title == "Auto Switch" || title == "耳机连接设置" {
+                        AudioOutputRow()
+                    }
                     Text("如果官方 App 无法连接，请先返回本应用首页，在右上角菜单中断开控制。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -142,7 +160,7 @@ private struct SoundFinder: View {
                     if eq.timedOut { Text("耳机未确认，请重新试听。").foregroundStyle(.orange) }
                 } header: { Text(stage == 3 ? "个性化音效" : "第 \(stage + 1) 步，共 3 步") }
                 if stage < 3 {
-                    Section(captions[stage]) {
+                    Section {
                         ForEach([-3,0,3], id: \.self) { offset in
                             Button {
                                 trial = offset
@@ -160,7 +178,7 @@ private struct SoundFinder: View {
                             trial = nil
                             stage += 1
                         }.disabled(!ready || trial == nil || eq.current != 0xa0 || eq.curve != candidate(trial ?? 0))
-                    } footer: {
+                    } header: { Text(captions[min(stage, 2)]) } footer: {
                         Text("请播放一首熟悉的歌，切换选项试听。试听会直接改写耳机的手动预设，离开后保留最后一次设置。")
                     }
                 } else {
@@ -191,4 +209,40 @@ private struct SoundFinder: View {
         for i in (min(stage,2)*2)...(min(stage,2)*2+1) { result.setBand(i, to: base.gains[i] + delta) }
         return result
     }
+}
+
+private struct AudioOutputRow: View {
+    @State private var output = ""
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("当前音频输出")
+                Text(output).font(.footnote).foregroundStyle(.secondary)
+            }
+            Spacer()
+            RoutePicker().frame(width: 44, height: 44).accessibilityLabel("切换音频输出")
+        }
+        .onAppear { updateRoute() }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
+            .receive(on: RunLoop.main)) { _ in updateRoute() }
+    }
+
+    private func updateRoute() {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        output = outputs.map { port in
+            switch port.portType {
+            case .bluetoothA2DP: return SonyModel.name(port.portName) + " · Classic Audio"
+            case .bluetoothLE: return SonyModel.name(port.portName) + " · Bluetooth LE"
+            case .bluetoothHFP: return SonyModel.name(port.portName) + " · 通话音频"
+            default: return port.portName
+            }
+        }.joined(separator: "、")
+        if output.isEmpty { output = "暂无音频输出" }
+    }
+}
+
+private struct RoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView { AVRoutePickerView(frame: .zero) }
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }

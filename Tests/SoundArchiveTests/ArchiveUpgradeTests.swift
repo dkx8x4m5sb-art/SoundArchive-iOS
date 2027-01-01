@@ -71,7 +71,7 @@ final class ArchiveUpgradeTests: XCTestCase {
         }
 
         let container = try ModelContainer(for: ArchiveRecord.self, ArchiveDevice.self,
-                                           ImportSession.self, configurations: ModelConfiguration(url: file))
+                                           ImportSession.self, SongPlay.self, configurations: ModelConfiguration(url: file))
         let context = ModelContext(container)
         let rows = try context.fetch(FetchDescriptor<ArchiveRecord>())
         let deviceList = try context.fetch(FetchDescriptor<ArchiveDevice>())

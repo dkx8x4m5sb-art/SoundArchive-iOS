@@ -126,7 +126,8 @@ actor MusicLibrary {
         guard let size = try local.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 64 * 1024 * 1024 else {
             throw CocoaError(.fileReadTooLarge)
         }
-        let events = try MusicEvent.parse(Data(contentsOf: local))
+        let data = try Data(contentsOf: local)
+        let events = local.pathExtension.lowercased() == "csv" ? try MusicEvent.parseCSV(data) : try MusicEvent.parse(data)
         guard !events.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
         let work = ModelContext(container)
         var query = FetchDescriptor<SongPlay>()

@@ -39,13 +39,13 @@ final class MusicMonitor {
                 status = "正在播放 · " + title
                 if let last = previous, last.id == identity, last.session == controller.sessionID,
                    let current = event, now.timeIntervalSince(last.date) <= 9,
-                   position > last.position, position - last.position <= now.timeIntervalSince(last.date) + 1 {
+                   now > last.date, position > last.position, position - last.position <= now.timeIntervalSince(last.date) + 1 {
                     var update = current
                     update.seconds += min(position - last.position, now.timeIntervalSince(last.date))
                     event = update
                     do {
                         try await MusicLibrary.shared.save(update, in: container)
-                        revision += 1
+                        if current.seconds == 0 || Int(current.seconds / 30) != Int(update.seconds / 30) { revision += 1 }
                     } catch { status = "未能保存歌曲记录。" }
                 } else {
                     event = MusicEvent(id: UUID().uuidString, date: now, title: title, artist: artist,
@@ -83,6 +83,8 @@ struct MusicReportView: View {
                     Text("全部").tag("")
                     Text("系统音乐").tag("系统音乐")
                     Text("Spotify").tag("Spotify")
+                    Text("Apple Music 导入").tag("Apple Music")
+                    Text("本地 CSV").tag("本地 CSV")
                 }
                 Picker("范围", selection: $days) {
                     Text("7 天").tag(7)
@@ -100,6 +102,29 @@ struct MusicReportView: View {
                 } else { ProgressView() }
             }
 
+            Section {
+                Toggle("记录系统音乐", isOn: Binding(get: { enabled }, set: { value in
+                    if value {
+                        MPMediaLibrary.requestAuthorization { result in
+                            Task { @MainActor in
+                                enabled = result == .authorized
+                                if !enabled { message = "请在系统设置中允许媒体与 Apple Music 访问。" }
+                            }
+                        }
+                    } else { enabled = false; monitor.stop() }
+                }))
+                if enabled { Text(monitor.status).font(.footnote).foregroundStyle(.secondary) }
+                Button("导入听歌历史文件") { picker = true }.disabled(busy)
+                DisclosureGroup("支持哪些文件？") {
+                    Text("Apple Music Play Activity.csv、Spotify 播放历史 JSON，或 UTF-8 CSV。自备表头为「歌曲名,歌手,专辑,播放时间,播放时长秒」，时间示例为 2026-12-31 18:30:00。")
+                        .font(.footnote).textSelection(.enabled)
+                }
+                if busy { ProgressView() }
+                if !message.isEmpty { Text(message).font(.footnote) }
+                Button("清除本机歌曲记录", role: .destructive) { confirm = true }.disabled(busy)
+            } header: { Text("数据来源") } footer: {
+                Text("仅在本应用前台且已连接耳机为音频输出时，采样系统音乐播放器的进度。暂停、跳转或切换应用会中断片段。导入历史无法确认耳机型号。同一时段导入记录可能与本机采样重叠，可按来源分开查看。歌曲记录仅保存在本机，不上传 Sony。")
+            }
             if let report, report.count > 0 {
                 Section("按播放时长排行") {
                     Picker("维度", selection: $dimension) {
@@ -125,25 +150,6 @@ struct MusicReportView: View {
                     }
                 }
             }
-            Section {
-                Toggle("记录系统音乐", isOn: Binding(get: { enabled }, set: { value in
-                    if value {
-                        MPMediaLibrary.requestAuthorization { result in
-                            Task { @MainActor in
-                                enabled = result == .authorized
-                                if !enabled { message = "请在系统设置中允许媒体与 Apple Music 访问。" }
-                            }
-                        }
-                    } else { enabled = false; monitor.stop() }
-                }))
-                if enabled { Text(monitor.status).font(.footnote).foregroundStyle(.secondary) }
-                Button("导入 Spotify 播放历史 JSON") { picker = true }.disabled(busy)
-                if busy { ProgressView() }
-                if !message.isEmpty { Text(message).font(.footnote) }
-                Button("清除本机歌曲记录", role: .destructive) { confirm = true }.disabled(busy)
-            } header: { Text("数据来源") } footer: {
-                Text("仅在本应用前台且已连接耳机为音频输出时，采样系统音乐播放器的进度。暂停、跳转或切换应用会中断片段。Spotify 历史来自独立文件，无法确定使用哪副耳机。歌曲记录仅保存在本机，不上传 Sony。")
-            }
         }
         .navigationTitle("听歌报告")
         .task(id: "\(dimension.rawValue)|\(days)|\(source)|\(monitor.revision)") {
@@ -153,7 +159,7 @@ struct MusicReportView: View {
             } catch { message = "无法加载听歌记录。" }
         }
         .sheet(isPresented: $picker) {
-            DocumentPicker(contentTypes: [.json], onPick: { file in
+            DocumentPicker(contentTypes: [.json, .commaSeparatedText], onPick: { file in
                 picker = false
                 busy = true
                 Task {
@@ -162,7 +168,7 @@ struct MusicReportView: View {
                         let count = try await MusicLibrary.shared.load(file, in: context.container)
                         message = "新增 \(count) 个播放片段，已跳过重复记录。"
                         monitor.revision += 1
-                    } catch { message = "请使用 Spotify 导出的播放历史 JSON 文件，大小不超过 64 MB。" }
+                    } catch { message = "无法导入。请检查历史文件格式、字段与大小（最多 64 MB）。" }
                 }
             }, onCancel: { picker = false })
         }
