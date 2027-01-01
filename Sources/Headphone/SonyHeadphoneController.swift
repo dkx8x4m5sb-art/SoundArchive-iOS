@@ -118,6 +118,40 @@ final class SonyHeadphoneController {
     @ObservationIgnored private var batteryPoll: Task<Void, Never>?
     @ObservationIgnored private var functions: Set<UInt8>?
     private(set) var colorCode: UInt8?
+    private(set) var settings = DeviceSettings()
+    @ObservationIgnored private var settingTimer: Task<Void, Never>?
+    private var colorKey: String {
+        "soundarchive.lastColor." + SonyModel.name(connectedName.isEmpty ? preferredAccessoryModel : connectedModelNumber,
+                                                    connectedName.isEmpty ? preferredAccessoryName : connectedName)
+    }
+    var artworkColor: UInt8? {
+        colorCode ?? (UserDefaults.standard.object(forKey: colorKey) as? NSNumber)?.uint8Value
+    }
+    var hasArtwork: Bool {
+        state.isConnected || ((!preferredAccessoryName.isEmpty || !preferredAccessoryModel.isEmpty)
+            && displayName == SonyModel.name(preferredAccessoryModel, preferredAccessoryName))
+    }
+
+    func refreshSettings() {
+        guard state.isConnected else { return }
+        if functions == nil { send(MDRMessage.getSupportedFunctions) }
+        for query in settings.queries { send(query) }
+    }
+
+    func changeSetting(_ option: DeviceSettings.Option, value: UInt8, side: Int? = nil) {
+        guard state.isConnected else { return }
+        let commands = settings.request(option, value: value, side: side)
+        guard !commands.isEmpty else { return }
+        for command in commands { send(command) }
+        settingTimer?.cancel()
+        settingTimer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(6)) } catch { return }
+            guard let self, self.settings.pending == option else { return }
+            self.settings.pending = nil
+            self.settings.failed = true
+            self.refreshSettings()
+        }
+    }
     private(set) var sessionID = UUID()
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
@@ -331,6 +365,8 @@ final class SonyHeadphoneController {
         batteryPoll = nil
         transport = MDRTransport()
         functions = nil
+        settingTimer?.cancel()
+        settings = DeviceSettings()
         colorCode = nil
         eqConfirmation?.cancel()
         eqConfirmation = nil
@@ -629,6 +665,7 @@ final class SonyHeadphoneController {
             if functions == nil { refreshBattery() }
             return
         }
+        for reply in settings.receive(frame.payload) { send(reply) }
         switch command {
         case 0x05:
             if let info = MDRMessage.parseDeviceInfo(frame.payload) {
@@ -636,7 +673,9 @@ final class SonyHeadphoneController {
                 case 0x01:
                     modelName = info.text
                     equalizer.inferXM5IfNeeded(model: displayName)
-                case 0x03: colorCode = frame.payload[3]
+                case 0x03:
+                    colorCode = frame.payload[3]
+                    UserDefaults.standard.set(Int(frame.payload[3]), forKey: colorKey)
                 case 0x02: firmwareVersion = info.text
                 default: break
                 }
@@ -644,6 +683,7 @@ final class SonyHeadphoneController {
         case 0x07:
             if let supported = MDRMessage.supportedFunctions(frame.payload) {
                 functions = supported
+                settings.functions = supported
                 refreshBattery()
             }
         case 0x13, 0x15:

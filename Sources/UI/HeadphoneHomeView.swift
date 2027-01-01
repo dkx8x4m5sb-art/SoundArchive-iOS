@@ -8,11 +8,20 @@ struct HeadphoneHomeView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                DeviceHero(model: controller.displayName, state: controller.state, colorCode: controller.colorCode,
-                           battery: controller.battery, detail: statusDetail)
+                DeviceHero(model: controller.displayName, state: controller.state, colorCode: controller.artworkColor,
+                           battery: controller.battery, detail: statusDetail, showArtwork: controller.hasArtwork)
                 if controller.state.isConnected {
                     NoiseControlCard()
                     EqualizerCard()
+                    NavigationLink {
+                        DeviceSettingsView()
+                    } label: {
+                        HStack {
+                            Label("所有设备设置", systemImage: "slider.horizontal.3")
+                            Spacer()
+                            Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                        }.padding(18).frostedCard()
+                    }.buttonStyle(.plain)
                 } else {
                     accessoriesCard
                 }
@@ -126,13 +135,16 @@ struct DeviceHero: View {
     let colorCode: UInt8?
     let battery: MDRBatteryState?
     let detail: String
+    var showArtwork = true
 
     var body: some View {
         VStack(spacing: 14) {
-            HeadphoneArtwork(model: model, colorCode: colorCode, battery: battery)
+            if showArtwork {
+                HeadphoneArtwork(model: model, colorCode: colorCode, battery: battery)
                 .frame(height: model == SonyModel.xm5 ? 143 : 112)
                 .opacity(state.isConnected ? 1 : 0.65)
                 .frame(maxWidth: .infinity)
+            }
             VStack(spacing: 5) {
                 HStack(spacing: 6) {
                     if state == .connecting { ProgressView().controlSize(.small) }
@@ -198,7 +210,7 @@ struct DeviceHero: View {
 }
 // MARK: - 降噪控制卡片（独立持有滑块状态，拖动时不影响页面其他部分）
 
-private struct NoiseControlCard: View {
+struct NoiseControlCard: View {
     @State private var controller = SonyHeadphoneController.shared
     @State private var ambientDraft: Double = 10
     @State private var ambientEditing = false

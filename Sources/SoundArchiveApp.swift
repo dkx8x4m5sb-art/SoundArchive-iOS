@@ -8,6 +8,6 @@ struct SoundArchiveApp: App {
             RootView()
                 .environment(\.locale, Locale(identifier: "zh_CN"))
         }
-        .modelContainer(for: [ArchiveRecord.self, ArchiveDevice.self, ImportSession.self])
+        .modelContainer(for: [ArchiveRecord.self, ArchiveDevice.self, ImportSession.self, SongPlay.self])
     }
 }

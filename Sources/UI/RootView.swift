@@ -4,6 +4,8 @@ import SwiftData
 struct RootView: View {
     @Environment(\.modelContext) private var context
     @State private var session = SonySessionStore.shared
+    @Environment(\.scenePhase) private var phase
+    @AppStorage(MusicMonitor.key) private var musicEnabled = false
     @State private var selectedTab = 0
     @State private var discoverSection = 0
     @State private var alertMessage: String?
@@ -32,6 +34,11 @@ struct RootView: View {
             .tag(2)
         }
         .task { await runAutomationIfNeeded() }
+        .task(id: phase == .active && musicEnabled) {
+            if phase == .active && musicEnabled {
+                await MusicMonitor.shared.observe(in: context.container)
+            }
+        }
         .onChange(of: session.currentAccount?.id, initial: true) { _, account in
             guard account != nil, AutomationHooks.zipPath == nil, AutomationHooks.initialTab == nil,
                   !AutomationHooks.tourEnabled else { return }

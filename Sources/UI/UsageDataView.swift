@@ -89,6 +89,16 @@ struct UsageDataView: View {
     private var overview: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                NavigationLink {
+                    MusicReportView()
+                } label: {
+                    HStack {
+                        Label("听歌报告", systemImage: "music.note.list").font(.headline)
+                        Spacer()
+                        Text("歌曲与歌手").font(.subheadline).foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+                    }.padding(16).frostedCard()
+                }.buttonStyle(.plain)
                 if let snapshot, !snapshot.sessions.isEmpty {
                     ListeningReportView(snapshot: snapshot)
                     VStack(alignment: .leading, spacing: 12) {
