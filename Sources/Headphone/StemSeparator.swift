@@ -136,7 +136,9 @@ enum StemSeparator {
                 try CoreMLStems.predict(engine, left: samples(0), right: samples(clip.channels.count - 1), rate: rate, six: six)
             }
             try Task.checkCancellation()
-            for (index, first) in (six ? [6, 2, 0, 4, 8, 10] : [6, 2, 0, 4]).enumerated() {
+            let order: [Int] = six ? [6, 2, 0, 4, 8, 10] : [6, 2, 0, 4]
+            for index in order.indices {
+                let first = order[index]
                 let channel = [0, 1, 2, 4, 6, 8][index]
                 try blend(stems[first], stems[first+1], into: result, channel: channel, start: start,
                           overlap: start == 0 ? 0 : overlap)

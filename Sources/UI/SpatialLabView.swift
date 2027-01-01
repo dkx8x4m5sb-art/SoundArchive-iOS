@@ -36,7 +36,15 @@ struct SpatialLabView: View {
                     LabeledContent(clip.title, value: layout(clip)).font(.subheadline).lineLimit(2)
                 }
                 playback
-                if !lab.message.isEmpty { Text(lab.message).font(.footnote).foregroundStyle(.orange).textSelection(.enabled) }
+                if !lab.message.isEmpty {
+                    Text(lab.message).font(.footnote).foregroundStyle(.orange).textSelection(.enabled)
+                    if lab.renderer == .app && lab.mode == .headphones && !lab.active && lab.message == LabError.noMotion.localizedDescription {
+                        Button("改用静态声场试听", systemImage: "headphones") {
+                            lab.mode = .still
+                            lab.start()
+                        }
+                    }
+                }
             } footer: { Text(instruction) }
 
             Section {
