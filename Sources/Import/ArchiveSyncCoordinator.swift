@@ -6,9 +6,9 @@ protocol ArchiveRemote: Sendable {
     func read(_ domain: SonyBackupDomain, token: String) async throws -> Data?
     func needsRecovery(_ domain: SonyBackupDomain, account: String) -> Bool
     func recover(_ domain: SonyBackupDomain, account: String, cloud: Data?, token: String,
-                 validate: @escaping @Sendable () async throws -> Void) async throws
+                 validate: @escaping () async throws -> Void) async throws
     func write(_ data: Data, domain: SonyBackupDomain, original: Data?, account: String, token: String,
-               validate: @escaping @Sendable () async throws -> Void) async throws
+               validate: @escaping () async throws -> Void) async throws
 }
 
 struct SonyArchiveRemote: ArchiveRemote {
@@ -20,7 +20,7 @@ struct SonyArchiveRemote: ArchiveRemote {
     }
 
     func recover(_ domain: SonyBackupDomain, account: String, cloud: Data?, token: String,
-                 validate: @escaping @Sendable () async throws -> Void) async throws {
+                 validate: @escaping () async throws -> Void) async throws {
         try await uploader.recoverMetadata(account: account, key: domain.rawValue, cloud: cloud, accessToken: token) {
             try await validate()
             let current = try await client.download(key: domain.rawValue, accessToken: token)
@@ -36,7 +36,7 @@ struct SonyArchiveRemote: ArchiveRemote {
     }
 
     func write(_ data: Data, domain: SonyBackupDomain, original: Data?, account: String, token: String,
-               validate: @escaping @Sendable () async throws -> Void) async throws {
+               validate: @escaping () async throws -> Void) async throws {
         if original == nil {
             try await validate()
             guard try await read(domain, token: token) == nil else { throw ArchiveSyncError.changed }
