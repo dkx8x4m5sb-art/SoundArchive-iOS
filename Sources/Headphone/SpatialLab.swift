@@ -3,6 +3,22 @@ import Observation
 import AVFoundation
 import ARKit
 
+/// 播放和检测独立计时。只用实际到达的连续姿态刷新计时器。
+struct MotionWindow {
+    private var last: TimeInterval
+    private var extended: Bool
+    init(start: TimeInterval, searching: Bool) {
+        last = start
+        extended = searching
+    }
+    mutating func received(at time: TimeInterval) {
+        last = time
+        extended = false
+    }
+    func stale(at time: TimeInterval) -> Bool { time - last > 0.45 }
+    func cameraExpired(at time: TimeInterval) -> Bool { time - last >= 10 }
+    func expired(at time: TimeInterval) -> Bool { time - last >= (extended ? 16 : 8) }
+}
 
 @MainActor @Observable
 final class SpatialLab {
@@ -14,21 +30,34 @@ final class SpatialLab {
         case manual = "手动"
     }
 
-    var renderer = Renderer.app
+    var renderer = Renderer.app {
+        didSet { elapsed = 0; message = "" }
+    }
+    var exported: SpatialExport?
+    var bypass = false { didSet { stage?.mixer.original = bypass } }
+    var looping = true { didSet { stage?.mixer.looping = looping } }
+    var orbit = true { didSet { render() } }
+    var timing: Float = 1 { didSet { render() } }
+    var focus: Float = 0.70 { didSet { render() } }
+    private(set) var elapsed = 0.0
+    private(set) var paused = false
+    private(set) var trackingNote = ""
+    var orbiting: Bool { orbit && clip?.kind == .demo && renderer == .app }
+    var sceneCenter: Double { HeadPose.wrap(center + (orbiting ? SpatialClip.orbitAngle(at: elapsed) : 0)) }
     var mode: Mode = .headphones
     var center: Double = 0 { didSet { render() } }
-    var width: Double = 60 { didSet { render() } }
+    var width: Double = ListeningRoom.cinema.preset.width { didSet { render() } }
     var manual: Double = 0 { didSet { if mode == .manual { pose = HeadPose(yaw: manual); render() } } }
     var reverse = false { didSet { render() } }
     var fixed = true { didSet { render() } }
-    var reflections: Float = 0.45 { didSet { render() } }
+    var reflections: Float = ListeningRoom.cinema.preset.wet { didSet { render() } }
     var room = ListeningRoom.cinema {
         didSet { width = room.preset.width; reflections = room.preset.wet; render() }
     }
     var mix = StageMix() { didSet { render() } }
     var volume: Float = 0.45 {
         didSet {
-            stage?.engine.mainMixerNode.outputVolume = volume
+            stage?.setVolume(volume)
             systemAudio?.player.volume = volume
         }
     }
@@ -195,10 +224,11 @@ final class SpatialLab {
 
     func restore() {
         guard !loading, let original else { return }
-        stop()
+        stop(keepPosition: true)
+        bypass = false
         clip = original
         mix = StageMix()
-        width = 60
+        width = room.preset.width
         message = ""
     }
 
@@ -211,7 +241,38 @@ final class SpatialLab {
 
     private func process(_ label: String,
                          work: @escaping @Sendable (@escaping StemSeparator.Progress) async throws -> SpatialClip) {
-        stop()
+        perform(label, work: work) { [self] result in
+            if !result.split {
+                original = result.kind == .original ? result : nil
+                looping = result.kind == .demo
+                elapsed = 0
+            }
+            clip = result
+            bypass = false
+            width = result.split && room == .cinema ? 132 : room.preset.width
+            mix = StageMix()
+        }
+    }
+
+    func exportMix() {
+        guard let clip, renderer == .app, !loading, !probing, !bypass else { return }
+        var settings = scene
+        settings.center = center
+        let snapshot = settings
+        let rotate = orbiting
+        perform("导出双耳 WAV", export: true) { update in
+            try SpatialExport.render(clip, settings: snapshot, orbit: rotate) {
+                update("导出双耳 WAV", $0)
+            }
+        } apply: { [self] result in
+            exported = result
+        }
+    }
+
+    private func perform<T: Sendable>(_ label: String, export: Bool = false,
+                                      work: @escaping @Sendable (@escaping StemSeparator.Progress) async throws -> T,
+                                      apply: @escaping @MainActor (T) -> Void) {
+        stop(keepPosition: true)
         let id = UUID()
         operation = id
         loading = true
@@ -240,14 +301,11 @@ final class SpatialLab {
                 let result = try await withTaskCancellationHandler(operation: { try await job.value },
                                                                    onCancel: { job.cancel() })
                 guard !Task.isCancelled, operation == id else { return }
-                if !result.split { original = result.kind == .original ? result : nil }
-                clip = result
-                message = result.notice
-                width = result.split ? 132 : 60
-                mix = StageMix()
+                apply(result)
             } catch {
                 guard !Task.isCancelled, operation == id else { return }
-                message = (error as? LabError)?.localizedDescription ?? LabError.audioFile.localizedDescription
+                message = export ? "无法导出双耳混音。请检查剩余存储空间后重试。" :
+                    ((error as? LabError)?.localizedDescription ?? LabError.audioFile.localizedDescription)
             }
         }
     }
@@ -287,21 +345,40 @@ final class SpatialLab {
                     waiting = false
                     running = true
                     while !Task.isCancelled {
-                        try await Task.sleep(for: .milliseconds(400))
+                        try await Task.sleep(for: .milliseconds(200))
                         if audio.failed { throw LabError.playback }
+                        let time = audio.player.currentTime().seconds
+                        if time.isFinite { elapsed = max(0, min(time, clip.duration)) }
                     }
                 } else {
+                    let reference = original
+                    let compare = bypass
+                    let repeatAudio = looping
+                    let job = Task.detached(priority: .userInitiated) {
+                        try Task.checkCancellation()
+                        let bank = try KEMAR(rate: clip.rate)
+                        try Task.checkCancellation()
+                        return try SpatialMixer(clip: clip, reference: reference, bank: bank,
+                                                original: compare, looping: repeatAudio)
+                    }
+                    let mixer = try await withTaskCancellationHandler(operation: { try await job.value },
+                                                                      onCancel: { job.cancel() })
+                    try Task.checkCancellation()
                     try await beginTracking()
                     try Task.checkCancellation()
                     try activate(surround: false)
-                    let graph = try SpatialStage(clip: clip, sampleRate: AVAudioSession.sharedInstance().sampleRate)
-                    graph.engine.mainMixerNode.outputVolume = volume
+                    let graph = try SpatialStage(mixer: mixer)
+                    graph.setVolume(volume)
+                    mixer.original = bypass
+                    mixer.looping = looping
+                    if elapsed > 0 && elapsed < clip.duration { mixer.seek(to: Int(elapsed * clip.rate)) }
+                    else { elapsed = 0 }
                     stage = graph
                     render()
                     try graph.start()
                     waiting = false
                     running = true
-                    if mode == .camera || mode == .headphones { try await followPose() }
+                    try await monitor(mixer)
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -333,7 +410,12 @@ final class SpatialLab {
             let feed = HeadphoneFeed()
             motion = feed
             source = .headphones
-            try feed.start(bluetoothOutput: bluetoothMotion ? output?.portName : nil, route: output?.uid ?? "", activate: activateTracker, search: searchTracker)
+            do {
+                try feed.start(bluetoothOutput: bluetoothMotion ? output?.portName : nil,
+                               route: output?.uid ?? "", activate: activateTracker, search: searchTracker)
+            } catch {
+                continueWithoutMotion(error)
+            }
         }
     }
 
@@ -347,18 +429,95 @@ final class SpatialLab {
 
     @ObservationIgnored private var recovery = PoseRecovery()
 
-    private func followPose() async throws {
-        var last = ProcessInfo.processInfo.systemUptime
-        var lastUI = last
-        var awaitingFirstPose = motion != nil && bluetoothMotion && searchTracker
+    private func endTracking() {
+        motion?.stop()
+        motion = nil
+        camera?.stop()
+        camera = nil
+        filter = TrackingFilter()
+        recovery = PoseRecovery()
+        tracking = false
+        pose = HeadPose()
+        source = nil
+        frequency = 0
+        depthCM = nil
+    }
+
+    private func continueWithoutMotion(_ reason: Error) {
+        endTracking()
+        source = .still
+        if case LabError.deniedMotion = reason {
+            trackingNote = "运动权限受限，已继续播放固定声场。可在系统设置中允许运动访问。"
+        } else {
+            trackingNote = "未收到连续耳机姿态，已继续播放固定声场。"
+        }
+        render()
+    }
+
+    func retryMotion() {
+        guard running, !paused, source == .still, mode == .headphones else { return }
+        trackingNote = ""
+        source = nil
+    }
+
+    func seek(_ seconds: Double) {
+        guard renderer == .app, let clip, clip.frames > 0, seconds.isFinite else { return }
+        elapsed = max(0, min(seconds, Double(clip.frames - 1) / clip.rate))
+        stage?.mixer.seek(to: Int(elapsed * clip.rate))
+        if orbiting { render() }
+    }
+
+    func togglePause() {
+        guard running else { return }
+        if !paused {
+            stage?.pause()
+            systemAudio?.player.pause()
+            if let mixer = stage?.mixer {
+                elapsed = Double(mixer.frame) / mixer.rate
+                // 暂停时也关闭传感器，手动开启的摄像头不会在后台继续采样。
+                if source != .still { endTracking() }
+            }
+            paused = true
+            return
+        }
+        do {
+            guard output?.uid == routeID else { throw LabError.headphones }
+            try stage?.start()
+            systemAudio?.player.play()
+            paused = false
+        } catch {
+            stop(keepPosition: true)
+            message = (error as? LabError)?.localizedDescription ?? "无法继续播放，请检查耳机连接。"
+        }
+    }
+
+    private func monitor(_ mixer: SpatialMixer) async throws {
+        var lastUI = 0.0
+        var lastPosition = 0.0
+        var window = MotionWindow(start: ProcessInfo.processInfo.systemUptime, searching: bluetoothMotion && searchTracker)
         while !Task.isCancelled {
-            try await Task.sleep(for: .milliseconds(16))
+            let fast = !paused && (orbiting || motion != nil || camera != nil)
+            try await Task.sleep(for: .milliseconds(fast ? 16 : 80))
+            if paused { continue }
+            if source == nil {
+                try await beginTracking()
+                try Task.checkCancellation()
+                guard !paused else { endTracking(); continue }
+                window = MotionWindow(start: ProcessInfo.processInfo.systemUptime, searching: bluetoothMotion && searchTracker)
+                render()
+            }
+            if mixer.finished { stop(); return }
             let now = ProcessInfo.processInfo.systemUptime
+            if orbiting || now - lastPosition >= 0.10 {
+                lastPosition = now
+                elapsed = Double(mixer.frame) / mixer.rate
+                if orbiting { render() }
+            }
+            guard motion != nil || camera != nil else { continue }
             do {
                 let sample = try motion?.read() ?? camera?.read()
                 if let sample, filter.accept(sample) {
-                    last = now
-                    awaitingFirstPose = false
+                    window.received(at: now)
                     motionPath = motion?.usingHID == true ? "蓝牙 HID" : "Core Motion"
                     let target = prediction && motion != nil ? filter.projected(latency: outputLatency) : filter.pose
                     pose = motion == nil ? target : recovery.step(target, now: now)
@@ -369,19 +528,21 @@ final class SpatialLab {
                         depthCM = filter.distance.map { Int(($0 * 100).rounded()) }
                     }
                     render()
-                } else if now - last > 0.45 {
+                } else if window.stale(at: now) {
                     tracking = false
                     frequency = 0
                     depthCM = nil
                     if motion != nil {
                         let centered = recovery.step(nil, now: now)
                         if pose != centered { pose = centered; render() }
+                        if window.expired(at: now) { continueWithoutMotion(LabError.noMotion) }
+                    } else if camera != nil && window.cameraExpired(at: now) {
+                        throw LabError.tracking
                     }
-                    if motion != nil && now - last > (awaitingFirstPose ? 16 : 8) { throw LabError.noMotion }
-                    if motion == nil && now - last > 10 { throw LabError.tracking }
                 }
-            } catch let reason as LabError {
-                throw reason
+            } catch {
+                if motion != nil { continueWithoutMotion(error) }
+                else { throw error }
             }
         }
     }
@@ -394,9 +555,14 @@ final class SpatialLab {
         render()
     }
 
+    private var scene: SpatialSettings {
+        SpatialSettings(pose: fixed ? direction : HeadPose(), center: sceneCenter, width: width, mix: mix,
+                        reflections: reflections, distance: fixed ? filter.offset : 0,
+                        room: room, timing: timing, focus: focus)
+    }
+
     private func render() {
-        stage?.orient(fixed ? direction : HeadPose(), center: center, width: width, mix: mix,
-                      reflections: reflections, distance: fixed ? filter.offset : 0, room: room)
+        stage?.mixer.orient(scene)
     }
 
     func refreshOutput() {
@@ -416,7 +582,9 @@ final class SpatialLab {
         }
     }
 
-    func stop() {
+    func stop(keepPosition: Bool = false) {
+        if !keepPosition || renderer == .system { elapsed = 0 }
+        else if let mixer = stage?.mixer, !paused { elapsed = Double(mixer.frame) / mixer.rate }
         probeTask?.cancel()
         task?.cancel()
         task = nil
@@ -424,10 +592,7 @@ final class SpatialLab {
         stage = nil
         systemAudio?.stop()
         systemAudio = nil
-        camera?.stop()
-        camera = nil
-        motion?.stop()
-        motion = nil
+        endTracking()
         if let previous = previousSession {
             let session = AVAudioSession.sharedInstance()
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
@@ -436,16 +601,11 @@ final class SpatialLab {
             previousSession = nil
         }
         routeID = ""
-        filter = TrackingFilter()
-        recovery = PoseRecovery()
-        pose = HeadPose()
         manual = 0
         running = false
+        paused = false
         waiting = false
-        tracking = false
-        source = nil
-        depthCM = nil
-        frequency = 0
+        trackingNote = ""
     }
 
     func close() {
@@ -455,6 +615,7 @@ final class SpatialLab {
         loadTask = nil
         loading = false
         original = nil
+        exported = nil
         clip = nil
     }
 }

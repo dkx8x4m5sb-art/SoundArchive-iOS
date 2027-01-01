@@ -10,43 +10,69 @@ struct SpatialLabView: View {
     @State private var confirmDownload = false
     @State private var showModel = false
     @State private var downloadSix = false
+    @State private var discardLayers = false
 
     var body: some View {
         List {
-            ExternalListening(lab: lab)
             Section {
                 Picker("渲染方式", selection: $lab.renderer) {
                     ForEach(SpatialLab.Renderer.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                .disabled(lab.active)
-                .onChange(of: lab.renderer) { _, _ in lab.message = "" }
+                .disabled(lab.active || lab.loading)
 
+                VStack(spacing: 13) {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(lab.clip?.title ?? "准备试听").font(.headline).lineLimit(2)
+                            if let clip = lab.clip {
+                                Text(layout(clip) + " · " + lab.outputName)
+                                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        Button {
+                            lab.stop(keepPosition: true)
+                            picker = true
+                        } label: {
+                            Image(systemName: "folder").frame(width: 32, height: 32)
+                        }
+                        .accessibilityLabel("选择本地音频")
+                        .buttonStyle(.bordered).buttonBorderShape(.circle)
+                        .disabled(lab.loading || lab.probing)
+                    }
+                    if lab.renderer == .app {
+                        SoundCompass(lab: lab)
+                        Picker("对比试听", selection: $lab.bypass) {
+                            Text("原音").tag(true)
+                            Text("空间音频").tag(false)
+                        }.pickerStyle(.segmented).disabled(lab.loading || lab.waiting)
+                    }
+                    SpatialTransport(lab: lab)
+                }
+                .padding(.vertical, 6)
+                if !lab.message.isEmpty {
+                    Text(lab.message).font(.footnote).foregroundStyle(.orange).textSelection(.enabled)
+                }
                 if lab.renderer == .app {
-                    SoundCompass(yaw: lab.direction.yaw, center: lab.center, fixed: lab.fixed,
-                                 spread: (lab.clip?.channels.count ?? 0) > 1 ? lab.width : 0,
-                                 layers: lab.clip?.split == true ? lab.mix : nil, six: lab.clip?.kind == .six)
-                        .frame(maxWidth: .infinity).frame(height: 208)
-                        .accessibilityHidden(true)
-                    trackingControls
+                    if lab.clip?.kind == .demo {
+                        Toggle("雨声自动环绕 · 12 秒一圈", isOn: $lab.orbit)
+                            .disabled(lab.bypass || lab.loading)
+                    }
+                    Picker("虚拟环境", selection: $lab.room) {
+                        ForEach(ListeningRoom.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented).disabled(lab.bypass || lab.loading)
                 } else {
                     systemControls
                 }
-                if let clip = lab.clip {
-                    LabeledContent(clip.title, value: layout(clip)).font(.subheadline).lineLimit(2)
-                }
-                playback
-                if !lab.message.isEmpty {
-                    Text(lab.message).font(.footnote).foregroundStyle(.orange).textSelection(.enabled)
-                    if lab.renderer == .app && lab.mode == .headphones && !lab.active && lab.message == LabError.noMotion.localizedDescription {
-                        Button("改用静态声场试听", systemImage: "headphones") {
-                            lab.mode = .still
-                            lab.start()
-                        }
-                    }
-                }
-            } footer: { Text(instruction) }
+            }
 
+            if lab.renderer == .app {
+                Section { trackingControls } header: { Text("头部追踪") } footer: { Text(instruction) }
+            } else {
+                Section { Text(instruction).font(.footnote).foregroundStyle(.secondary) }
+            }
             Section {
                 if lab.loading {
                     VStack(alignment: .leading, spacing: 10) {
@@ -59,7 +85,7 @@ struct SpatialLabView: View {
                         }
                     }
                 } else {
-                    Button("选择本地音频", systemImage: "folder") { lab.stop(); picker = true }
+                    Button("选择本地音频", systemImage: "folder") { lab.stop(keepPosition: true); picker = true }
                     Button("使用雨声试听", systemImage: "cloud.rain") { lab.load(nil) }
                     if let clip = lab.clip, clip.kind != .demo {
                         if clip.kind != .quick {
@@ -76,7 +102,19 @@ struct SpatialLabView: View {
                                 if lab.modelReady { lab.separate(model: true) } else { downloadSix = false; confirmDownload = true }
                             }
                         }
-                        if clip.split { Button("切回原始音频") { lab.restore() } }
+                        if !clip.notice.isEmpty {
+                            Text(clip.notice).font(.footnote).foregroundStyle(.orange).textSelection(.enabled)
+                        }
+                        if clip.split {
+                            Button("移除分层", systemImage: "square.stack.3d.up.slash", role: .destructive) {
+                                discardLayers = true
+                            }
+                            .confirmationDialog("移除本次分层？", isPresented: $discardLayers, titleVisibility: .visible) {
+                                Button("移除分层", role: .destructive) { lab.restore() }
+                            } message: {
+                                Text("如只想对比原音，请在播放器中选择「原音」。移除后需要重新分析。")
+                            }
+                        }
                     }
                     if lab.modelReady || lab.sixReady {
                         Button("管理分离模型", systemImage: "internaldrive") { showModel = true }
@@ -89,7 +127,18 @@ struct SpatialLabView: View {
             if let clip = lab.clip, clip.split && !lab.loading {
                 StemMixer(lab: lab, model: clip.kind != .quick, six: clip.kind == .six)
             }
-            if lab.renderer == .app { spaceControls }
+            if lab.renderer == .app {
+                spaceControls.disabled(lab.bypass || lab.loading)
+                if let clip = lab.clip, !lab.loading {
+                    Section {
+                        Button("导出双耳 WAV", systemImage: "square.and.arrow.up") { lab.exportMix() }
+                            .disabled(lab.probing || lab.waiting || lab.bypass)
+                    } footer: {
+                        Text(exportDescription(clip))
+                    }
+                }
+            }
+            ExternalListening(lab: lab)
         }
         .navigationTitle("空间音频实验室")
         .navigationBarTitleDisplayMode(.inline)
@@ -110,6 +159,9 @@ struct SpatialLabView: View {
                 picker = false
                 lab.load(url)
             }, onCancel: { picker = false })
+        }
+        .sheet(item: $lab.exported) { result in
+            SaveSpatialMix(result: result) { lab.exported = nil }
         }
         .confirmationDialog(downloadSix ? "下载六声部模型（约 77 MB）？" : "下载四声部模型（约 105 MB）？", isPresented: $confirmDownload, titleVisibility: .visible) {
             Button("下载并分析") { lab.separate(model: true, download: true, six: downloadSix) }
@@ -133,28 +185,10 @@ struct SpatialLabView: View {
         return clip.channels.count == 1 ? "单声道" : "立体声"
     }
 
-    private var playback: some View {
-        VStack(spacing: 14) {
-            HStack {
-                Button {
-                    if lab.active { lab.stop() } else { lab.start() }
-                } label: {
-                    Label(lab.active ? "停止试听" : "开始试听",
-                          systemImage: lab.active ? "stop.fill" : "play.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent).disabled(lab.clip == nil || lab.loading || lab.probing || (!lab.active && SonyHeadphoneController.shared.gatt.busy))
-                if lab.renderer == .app {
-                    Button("正面校准") { lab.recenter() }
-                        .buttonStyle(.bordered).disabled(!lab.tracking && lab.mode != .manual)
-                }
-            }
-            HStack {
-                Image(systemName: "speaker.fill")
-                Slider(value: $lab.volume, in: 0...1).accessibilityLabel("试听音量")
-                Image(systemName: "speaker.wave.3.fill")
-            }.foregroundStyle(.secondary)
-        }.padding(.vertical, 4)
+    private func exportDescription(_ clip: SpatialClip) -> String {
+        let size = ByteCountFormatter.string(fromByteCount: Int64(clip.frames) * 6, countStyle: .file)
+        let basis = lab.orbiting ? "保留雨声绕行。" : "以面向正前方的听感保存。"
+        return "约 \(size) 的 24 位立体声 WAV。\(basis)导出完整混音与混响尾音，含独听和静音选择，不含试听音量、头部动作或杜比全景声元数据。"
     }
 
     @ViewBuilder private var trackingControls: some View {
@@ -162,9 +196,15 @@ struct SpatialLabView: View {
             Label(status, systemImage: lab.tracking ? "scope" : "headphones")
                 .foregroundStyle(lab.tracking ? Color.green : Color.primary)
             Spacer()
-            Text("\(Int(lab.direction.yaw.rounded()))°")
-                .monospacedDigit().foregroundStyle(.secondary)
-                .accessibilityLabel("水平转角 \(Int(lab.direction.yaw)) 度")
+            if lab.tracking || lab.mode == .manual {
+                Text("\(Int(lab.direction.yaw.rounded()))°").monospacedDigit().foregroundStyle(.secondary)
+                Button("正面校准") { lab.recenter() }.buttonStyle(.bordered).controlSize(.small)
+            } else if !lab.trackingNote.isEmpty && !lab.paused {
+                Button("重试直连") { lab.retryMotion() }.buttonStyle(.bordered).controlSize(.small)
+            }
+        }
+        if !lab.trackingNote.isEmpty {
+            Text(lab.trackingNote).font(.footnote).foregroundStyle(.secondary)
         }
         if lab.tracking {
             HStack {
@@ -186,11 +226,9 @@ struct SpatialLabView: View {
         if lab.mode == .manual {
             Slider(value: $lab.manual, in: -120...120, step: 1) { Text("模拟头部转角") }
         }
-        if lab.active { LabeledContent("音频输出", value: lab.outputName).font(.footnote) }
     }
 
     @ViewBuilder private var systemControls: some View {
-        LabeledContent("音频输出", value: lab.outputName)
         LabeledContent("系统空间音频", value: lab.spatialEnabled ? "已启用" : "当前输出未启用")
         if lab.active {
             Label(lab.waiting ? "正在准备播放…" : "由 iPhone 播放", systemImage: "waveform")
@@ -200,18 +238,29 @@ struct SpatialLabView: View {
 
     private var spaceControls: some View {
         Section {
-            Picker("虚拟环境", selection: $lab.room) {
-                ForEach(ListeningRoom.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            if lab.clip?.channels.count == 2 {
+                VStack(alignment: .leading, spacing: 8) {
+                    LabeledContent("中置聚焦", value: "\(Int((lab.focus * 100).rounded()))%")
+                    Slider(value: $lab.focus, in: 0...1).accessibilityLabel("中置聚焦")
+                    Text("把左右相似的声音集中在声场中央。人声偏散时调高，想保留宽阔的立体声时调低。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                LabeledContent("双耳时差", value: "\(Int((lab.timing * 100).rounded()))%")
+                Slider(value: $lab.timing, in: 0.82...1.18, step: 0.01).accessibilityLabel("双耳时差")
+                Text("让雨声经过两侧，调到定位最自然的位置。100% 使用参考人头的实测时差。")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
             if lab.mode == .headphones {
                 Toggle("转头延迟补偿", isOn: $lab.prediction)
                 LabeledContent("系统报告的输出延迟", value: "\(Int(lab.outputLatency * 1000)) ms")
             }
-            Toggle("声场固定在前方", isOn: $lab.fixed)
+            Toggle("转头时固定声场", isOn: $lab.fixed)
             if lab.mode == .headphones || lab.mode == .camera { Toggle("反转左右追踪方向", isOn: $lab.reverse) }
             VStack {
                 LabeledContent("声场方向", value: "\(Int(lab.center))°")
-                Slider(value: $lab.center, in: -180...180, step: 5).accessibilityLabel("声场方向")
+                Slider(value: $lab.center, in: -180...180, step: 1).accessibilityLabel("声场方向")
             }
             if (lab.clip?.channels.count ?? 0) > 1 {
                 VStack {
@@ -226,20 +275,25 @@ struct SpatialLabView: View {
             Button("恢复声场设置") {
                 lab.room = .cinema
                 lab.center = 0
-                lab.width = lab.clip?.split == true ? 132 : 60
-                lab.reflections = 0.45
+                lab.width = lab.clip?.split == true ? 132 : lab.room.preset.width
+                lab.timing = 1
+                lab.focus = 0.70
+                lab.prediction = true
+                lab.orbit = true
                 lab.reverse = false
                 lab.fixed = true
                 lab.volume = 0.45
                 lab.mix = StageMix()
             }
-        } header: { Text("声场") } footer: {
-            Text("双耳响应来自 MIT Media Lab 的 Gardner 与 Martin（1994）。向右转头时，正前方的雨声应偏向左耳。建议关闭控制中心的立体声空间化，避免重复处理。")
+        } header: { Text("声场微调") } footer: {
+            Text("双耳响应来自 MIT Media Lab 的 Gardner 与 Martin（1994）。收到姿态并关闭雨声绕行后，向右转头时正前方的雨声应偏向左耳。建议关闭控制中心的立体声空间化，避免重复处理。")
         }
     }
 
     private var status: String {
+        if lab.paused { return "已暂停" }
         if lab.waiting { return "正在启动" }
+        if lab.source == .still { return "静态声场" }
         if lab.mode == .manual { return "手动模拟" }
         if lab.mode == .still { return "静态声场" }
         if !lab.running { return "尚未开始" }
@@ -255,13 +309,13 @@ struct SpatialLabView: View {
         switch lab.mode {
         case .still: return "无需运动传感器，播放本机双耳音效，声场不随转头变化。"
         case .camera: return "正视屏幕校准，再缓慢转头。收到有效原深感帧时会显示距离。画面和面部数据不保存、不上传。"
-        case .headphones: return "需要 iOS 提供连续耳机运动数据。收不到时可选择静态声场。不会自动打开摄像头。"
+        case .headphones: return "仅在收到连续耳机姿态时跟随转头。无数据时继续播放静态声场，不会自动开启摄像头。"
         case .manual: return "滑动模拟转头，不使用摄像头或运动传感器。"
         }
     }
 }
 
-private extension StagePart {
+extension StagePart {
     var tint: Color { [.pink, .indigo, .orange, .teal, .green, .purple][rawValue] }
 }
 
@@ -304,58 +358,12 @@ private struct StemMixer: View {
                     }
                 }
                 .font(.subheadline).monospacedDigit().tint(part.tint).padding(.vertical, 5)
-                .disabled(lab.renderer == .system && lab.active)
+                .disabled(lab.renderer == .system ? lab.active : lab.bypass)
             }
         } header: { Text(six ? "AI 六声部" : (model ? "AI 四声部" : "快速分层")) } footer: {
             Text(lab.renderer == .app ? "调节各层的音量与方向，独听可检查分离效果。" :
                     "系统模式采用固定 5.1 布局，停止播放后可更改混音。")
         }
-    }
-}
-
-private struct SoundCompass: View {
-    let yaw: Double
-    let center: Double
-    let fixed: Bool
-    let spread: Double
-    let layers: StageMix?
-    let six: Bool
-
-    var body: some View {
-        ZStack {
-            Circle().fill(Color.accentColor.opacity(0.055))
-            ForEach([100, 172], id: \.self) { size in
-                Circle().stroke(Color.secondary.opacity(0.26), style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
-                    .frame(width: CGFloat(size), height: CGFloat(size))
-            }
-            VStack(spacing: 4) {
-                Image(systemName: "arrowtriangle.up.fill").font(.caption2)
-                Image(systemName: "headphones").font(.system(size: 34, weight: .medium))
-            }.offset(y: -7).rotationEffect(.degrees(yaw))
-            if let layers {
-                ForEach(StagePart.allCases.prefix(six ? 6 : 4), id: \.self) { part in
-                    let angle = layers.angles[part.rawValue]
-                    if part == .band && spread > 20 {
-                        marker(part.symbol, part.tint, angle - spread / 2, 86).opacity(layers.gain(part) > 0 ? 1 : 0.25)
-                        marker(part.symbol, part.tint, angle + spread / 2, 86).opacity(layers.gain(part) > 0 ? 1 : 0.25)
-                    } else {
-                        marker(part.symbol, part.tint, angle, part == .voice ? 57 : 86)
-                            .opacity(layers.gain(part) > 0 ? 1 : 0.25)
-                    }
-                }
-            } else {
-                marker("speaker.wave.2.fill", .accentColor, -spread / 2, 86)
-                if spread > 0 { marker("speaker.wave.2.fill", .accentColor, spread / 2, 86) }
-            }
-        }
-    }
-
-    private func marker(_ symbol: String, _ tint: Color, _ offset: Double, _ radius: Double) -> some View {
-        let angle = (center + (fixed ? 0 : yaw) + offset) * .pi / 180
-        return Image(systemName: symbol).font(.caption.bold())
-            .foregroundStyle(.white).frame(width: 30, height: 30)
-            .background(tint, in: Circle())
-            .offset(x: CGFloat(radius * sin(angle)), y: CGFloat(-radius * cos(angle)))
     }
 }
 

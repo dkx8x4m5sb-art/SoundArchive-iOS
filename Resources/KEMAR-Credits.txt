@@ -2,4 +2,8 @@ KEMAR diffuse-field equalized head-related impulse responses.
 Bill Gardner and Keith Martin, MIT Media Laboratory, 1994.
 Copyright 1994 MIT Media Laboratory.
 https://sound.media.mit.edu/resources/KEMAR.html
-Source: diffuse.zip. Original 44.1 kHz 128-tap signed PCM pairs mapped to a regular directional grid by nearest measured azimuth. Negative azimuths use swapped ears.
+Source: diffuse.zip (SHA-256 a48e73137390626ef1e45d1de6a4d98530c6aa570e71b40f7c4442241ed5fa22).
+Sound Archive adaptation: log-magnitude interpolation of measured azimuths,
+limited low-frequency equalization, minimum-phase reconstruction and a
+separate residual interaural delay table. See Tools/build_hrtf.py.
+No individual ear or head measurements are collected.

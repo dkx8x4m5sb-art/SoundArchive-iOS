@@ -47,11 +47,11 @@ final class SpatialLabTests: XCTestCase {
         let clip = try SpatialClip.demo()
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2))
         func energy(_ yaw: Double) throws -> (Double, Double) {
-            let stage = try SpatialStage(clip: clip, sampleRate: 48000)
+            let stage = try SpatialStage(mixer: SpatialMixer(clip: clip, bank: KEMAR(rate: 48000)))
             let engine = stage.engine
             try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 1024)
             defer { stage.stop(); engine.disableManualRenderingMode() }
-            stage.orient(HeadPose(yaw: yaw), center: 0, width: 60)
+            stage.mixer.orient(SpatialSettings(pose: HeadPose(yaw: yaw)))
             try stage.start()
             let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024))
             var sums = [0.0, 0.0]

@@ -156,7 +156,7 @@ struct ExternalListening: View {
                 Button("取消", role: .cancel) {}
             } message: { _ in Text("首次试听会记住当前预设，离开页面后耳机仍会保留试听效果。") }
         } header: { Text("Apple Music 与其他播放器") } footer: {
-            Text("此处不接管外部音频。下方的声部分离和空间渲染仅用于本地文件与试听声。")
+            Text("硬件 EQ 可用于外部播放器。App 内分层与双耳渲染仅用于本地文件和试听声。")
         }
     }
 }
