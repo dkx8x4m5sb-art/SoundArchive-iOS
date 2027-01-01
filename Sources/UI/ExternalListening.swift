@@ -66,6 +66,8 @@ struct ExternalListening: View {
             Button(lab.probing ? "检测中，请左右转头…" : "检测耳机传感器直连", systemImage: "gyroscope") {
                 lab.probe()
             }.disabled(lab.probing || lab.active || lab.loading)
+            Text("检测时会通过已连接的 WF-1000XM5 控制通道读取蓝牙连接和传感器优化状态，不更改这两项设置。")
+                .font(.footnote).foregroundStyle(.secondary)
             if !lab.diagnostic.isEmpty && !lab.active {
                 Text(lab.diagnostic).font(.footnote).textSelection(.enabled)
                 if !lab.probing { ShareLink("分享脱敏检测结果", item: lab.diagnostic) }

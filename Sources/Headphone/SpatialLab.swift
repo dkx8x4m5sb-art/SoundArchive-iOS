@@ -70,7 +70,6 @@ final class SpatialLab {
         probeTask = Task {
             let feed = HeadphoneFeed()
             let sony = SonyHeadphoneController.shared
-            sony.beginMotionAudit()
             defer {
                 let report = sony.endMotionAudit()
                 if !Task.isCancelled { diagnostic += "\n" + feed.details + "\n" + report }
@@ -81,6 +80,7 @@ final class SpatialLab {
             do {
                 try Task.checkCancellation()
                 try feed.start(bluetoothOutput: bluetoothMotion ? output?.portName : nil, activate: activateTracker, search: searchTracker)
+                sony.beginMotionAudit(output: output?.portName ?? "")
                 var measurements = TrackingFilter()
                 var samples = 0
                 var last: TimeInterval = -1

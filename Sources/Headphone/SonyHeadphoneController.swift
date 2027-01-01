@@ -366,6 +366,8 @@ final class SonyHeadphoneController {
         batteryPoll?.cancel()
         batteryPoll = nil
         transport = MDRTransport()
+        motionAudit = nil
+        motionCounts = nil
         functions = nil
         settingTimer?.cancel()
         settings = DeviceSettings()
@@ -632,13 +634,31 @@ final class SonyHeadphoneController {
     }
 
     @ObservationIgnored private var motionCounts: [String:Int]?
-    func beginMotionAudit() { motionCounts = [:] }
+    @ObservationIgnored private var motionAudit: MDRMotionAudit?
+
+    func beginMotionAudit(output: String) {
+        guard state.isConnected, session != nil, displayName == SonyModel.xm5,
+              SonyModel.name(output) == displayName || output == connectedName else { return }
+        motionCounts = [:]
+        if let functions { startMotionQueries(functions) }
+        else { send(MDRMessage.getSupportedFunctions) }
+    }
+
+    private func startMotionQueries(_ supported: Set<UInt8>) {
+        guard motionCounts != nil, motionAudit == nil else { return }
+        let audit = MDRMotionAudit(functions: supported)
+        motionAudit = audit
+        for query in audit.queries { send(query) }
+    }
+
     func endMotionAudit() -> String {
-        defer { motionCounts = nil }
+        defer { motionCounts = nil; motionAudit = nil }
+        guard let motionCounts else { return "MDR · 未连接匹配的 WF-1000XM5 控制通道" }
         let codes = (functions ?? []).sorted().map { String(format: "%02X", $0) }
-        let stats = (motionCounts ?? [:]).map { "\($0.key)×\($0.value)" }.sorted()
-        return "MDR 能力 · " + (codes.isEmpty ? "未读取" : codes.joined(separator: " ")) +
-            "\nMDR 帧（类型/命令/长度）· " + (stats.isEmpty ? "无" : stats.joined(separator: " "))
+        let stats = motionCounts.map { "\($0.key)×\($0.value)" }.sorted()
+        return (motionAudit?.summary ?? "MDR 功能表未回复") +
+            "\nMDR 能力 · " + (codes.isEmpty ? "未读取" : codes.joined(separator: " ")) +
+            "\nMDR 控制帧（类型/命令/长度）· " + (stats.isEmpty ? "无" : stats.joined(separator: " "))
     }
 
     private func handle(_ frame: MDRFrame) {
@@ -682,6 +702,7 @@ final class SonyHeadphoneController {
             if functions == nil { refreshBattery() }
             return
         }
+        motionAudit?.receive(frame.payload)
         for reply in settings.receive(frame.payload) { send(reply) }
         switch command {
         case 0x05:
@@ -700,6 +721,7 @@ final class SonyHeadphoneController {
         case 0x07:
             if let supported = MDRMessage.supportedFunctions(frame.payload) {
                 functions = supported
+                startMotionQueries(supported)
                 settings.functions = supported
                 refreshBattery()
                 if settingsRequested { refreshSettings() }

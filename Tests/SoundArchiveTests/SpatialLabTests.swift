@@ -433,3 +433,41 @@ extension SpatialLabTests {
         XCTAssertTrue(scan.connectable.isEmpty)
     }
 }
+
+extension SpatialLabTests {
+    func testXM5MotionCapabilitiesOnlyIssueReads() {
+        let audit = MDRMotionAudit(functions: [0xB0, 0xB2, 0xB6, 0xB7, 0xB8, 0xFF])
+        XCTAssertEqual(audit.queries, [[0xB2, 0x10], [0xB6, 0x10], [0xB2, 0x21]])
+        XCTAssertTrue(audit.summary.contains("加速度计型（B7）"))
+        XCTAssertTrue(MDRMotionAudit(functions: [0xB7, 0xFF]).queries.isEmpty)
+        XCTAssertEqual(MDRMotionAudit(functions: [0xB5, 0xB3]).queries, [[0xB2, 0x20]])
+    }
+
+    func testMotionGATTSettingSeparateFromAvailability() {
+        var audit = MDRMotionAudit(functions: [0xB2, 0xB6, 0xB7])
+        audit.receive([0xB3, 0x10, 0])
+        audit.receive([0xB7, 0x10, 1])
+        audit.receive([0xB3, 0x21, 0, 1])
+        XCTAssertEqual(audit.available, true)
+        XCTAssertEqual(audit.enabled, false)
+        XCTAssertEqual(audit.optimizationAvailable, true)
+        XCTAssertEqual(audit.optimized, true)
+        audit.receive([0xB9, 0x10, 0])
+        audit.receive([0xB5, 0x10, 1])
+        audit.receive([0xB5, 0x21, 0, 0])
+        XCTAssertEqual(audit.enabled, true)
+        XCTAssertEqual(audit.available, false)
+        XCTAssertEqual(audit.optimized, false)
+    }
+
+    func testMotionAuditRejectsUnrelatedAndMalformedReplies() {
+        var audit = MDRMotionAudit(functions: [0xB2, 0xB6])
+        let packets: [[UInt8]] = [[], [0xB3, 0x10], [0xB3, 0x10, 2], [0xB3, 0x10, 0, 0],
+            [0xB3, 0x20, 0, 1], [0xB5, 0x21, 1, 2], [0xB7, 0x21, 0], [0xB8, 0x10, 0]]
+        for packet in packets { audit.receive(packet) }
+        XCTAssertNil(audit.available)
+        XCTAssertNil(audit.enabled)
+        XCTAssertNil(audit.optimized)
+        XCTAssertNil(audit.optimizationAvailable)
+    }
+}
