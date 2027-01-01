@@ -6,6 +6,7 @@ import simd
 struct TrackerPacket {
     let pose: HeadPose
     let epoch: UInt8
+    let velocity: SIMD3<Double>
 
     static func validMap(_ data: Data) -> Bool {
         let tags: [[UInt8]] = [[5,0x20],[0x0a,8,3],[0x85,1],[0x0a,0x44,5],
@@ -31,11 +32,12 @@ struct TrackerPacket {
         pose = HeadPose(yaw: atan2(nose.x,nose.y) * 180 / .pi,
                         pitch: asin(min(1,max(-1,nose.z))) * 180 / .pi,
                         roll: atan2(-right.z,up.z) * 180 / .pi)
+        velocity = SIMD3<Double>(axis(6),axis(8),axis(10)) * (32 / Double.pi)
         epoch = bytes[12]
     }
 }
 
-/// 只检查当前型号的已连接配件，不扫描附近设备，不写入传感器控制寄存器。
+/// 只检查当前型号的已连接配件，不扫描附近设备，仅由用户显式启用标准头追上报。
 @MainActor
 final class SonyMotionLink: NSObject, @preconcurrency CBCentralManagerDelegate, @preconcurrency CBPeripheralDelegate {
     private var manager: CBCentralManager?
@@ -44,14 +46,26 @@ final class SonyMotionLink: NSObject, @preconcurrency CBCentralManagerDelegate, 
     private var verifiedMap = false
     private var verifiedName = false
     private var subscribed = false
+    private var allowStart = false
+    private var control: CBCharacteristic?
+    private var map = Data()
+    private var marker = Data()
+    private var startRequested = false
+    private var restore: Data?
+    private var stopping = false
+    private var shutdown: Task<Void,Never>?
+    private var pendingStart = false
+    private var pendingRestore = false
+    private var peak: Double = 0
     private(set) var latest: PoseSample?
     private(set) var status = "等待蓝牙"
     private(set) var services: [String] = []
     private(set) var frames = 0
     private var model = ""
 
-    func start(_ name: String) {
+    func start(_ name: String, activate: Bool) {
         model = SonyModel.name(name)
+        allowStart = activate && model == "WF-1000XM5"
         guard model.hasPrefix("WF-") || model.hasPrefix("WH-") else {
             status = "未识别 Sony 蓝牙输出型号"
             return
@@ -60,6 +74,26 @@ final class SonyMotionLink: NSObject, @preconcurrency CBCentralManagerDelegate, 
     }
 
     func stop() {
+        guard !stopping else { return }
+        stopping = true
+        guard restore != nil, device?.state == .connected else { disconnect(); return }
+        // 等待写入确认后再断开，保留短暂的强引用以便收到 Core Bluetooth 回调。
+        shutdown = Task { @MainActor [self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            disconnect()
+        }
+        if !pendingStart { restoreControl() }
+    }
+
+    private func restoreControl() {
+        guard let restore, let control, let device else { disconnect(); return }
+        pendingRestore = true
+        device.writeValue(restore, for: control, type: .withResponse)
+    }
+
+    private func disconnect() {
+        shutdown?.cancel()
+        shutdown = nil
         if let device {
             device.delegate = nil
             manager?.cancelPeripheralConnection(device)
@@ -71,6 +105,7 @@ final class SonyMotionLink: NSObject, @preconcurrency CBCentralManagerDelegate, 
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        guard !stopping else { return }
         guard central.state == .poweredOn else {
             status = central.state == .unauthorized ? "蓝牙访问未授权" : "蓝牙尚未就绪"
             latest = nil
@@ -101,7 +136,9 @@ final class SonyMotionLink: NSObject, @preconcurrency CBCentralManagerDelegate, 
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-        latest = nil
+        guard device === peripheral else { return }
+        stopping = true
+        disconnect()
         status = "蓝牙服务连接已断开"
     }
 
@@ -128,28 +165,73 @@ final class SonyMotionLink: NSObject, @preconcurrency CBCentralManagerDelegate, 
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor descriptor: CBDescriptor, error: Error?) {
-        guard let info = descriptor.value as? Data, let c = descriptor.characteristic else { return }
+        guard !stopping, error == nil, let info = descriptor.value as? Data, let c = descriptor.characteristic else { return }
+        if info == Data([1,3]), c.properties.contains(.read), c.properties.contains(.write) {
+            control = c
+            requestStartIfReady()
+        }
         if info == Data([1,1]), c.properties.contains(.notify) { input = c }
         if info == Data([2,3]), c.properties.contains(.read) { peripheral.readValue(for:c) }
         subscribe()
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard error == nil, let data = characteristic.value else { return }
-        if characteristic.uuid == CBUUID(string:"2A4B") { verifiedMap = TrackerPacket.validMap(data) }
+        guard !stopping else { return }
+        guard error == nil, let data = characteristic.value else {
+            if characteristic === control { status = "读取传感器开关失败，未写入" }
+            return
+        }
+        if characteristic === control {
+            guard startRequested, restore == nil, frames == 0,
+                  let next = TrackerControl.activation(map: map, description: marker, original: data) else {
+                if frames == 0 { status = "控制布局不匹配或设备已在使用，保持只读" }
+                return
+            }
+            restore = data
+            pendingStart = true
+            peripheral.writeValue(next, for: characteristic, type: .withResponse)
+            status = "请求 100 Hz 姿态上报"
+            return
+        }
+        if characteristic.uuid == CBUUID(string:"2A4B") { map = data; verifiedMap = TrackerPacket.validMap(data) }
         else if characteristic === input {
             guard subscribed, let packet = TrackerPacket(data) else { return }
             frames += 1
-            latest = PoseSample(time: ProcessInfo.processInfo.systemUptime, pose: packet.pose, epoch: packet.epoch)
-            status = "HID 姿态 \(frames) 帧"
-        } else if data.starts(with: "#AndroidHeadTracker#".utf8) { verifiedName = true }
+            latest = PoseSample(time: ProcessInfo.processInfo.systemUptime, pose: packet.pose, epoch: packet.epoch, yawRate: -packet.velocity.z * 180 / .pi)
+            peak = max(peak, simd_length(packet.velocity) * 180 / .pi)
+            status = "HID 姿态 \(frames) 帧 · 峰值 \(Int(peak))°/秒"
+        } else if data.starts(with: "#AndroidHeadTracker#".utf8) { marker = data; verifiedName = true }
         subscribe()
     }
 
     private func subscribe() {
-        guard !subscribed, verifiedMap, verifiedName, let input, let device else { return }
+        guard !stopping, !subscribed, verifiedMap, verifiedName, let input, let device else { return }
         subscribed = true
         device.setNotifyValue(true, for: input)
-        status = "头追描述匹配，等待输入报告"
+        status = "头追描述匹配，等待通知确认"
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        guard characteristic === input, !stopping else { return }
+        guard error == nil, characteristic.isNotifying else { status = "系统未允许订阅头追报告"; return }
+        status = "已订阅，等待头追输入"
+        requestStartIfReady()
+    }
+
+    private func requestStartIfReady() {
+        guard !stopping, allowStart, !startRequested, frames == 0, verifiedMap, verifiedName,
+              subscribed, input?.isNotifying == true, let control, let device else { return }
+        startRequested = true
+        device.readValue(for: control)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard characteristic === control else { return }
+        if pendingRestore { disconnect(); return }
+        guard pendingStart else { return }
+        pendingStart = false
+        if error != nil { restore = nil; status = "系统或耳机拒绝启动头追" }
+        else if frames == 0 { status = "已确认启动请求，等待姿态帧" }
+        if stopping { restoreControl() }
     }
 }

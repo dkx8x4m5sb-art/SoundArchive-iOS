@@ -9,6 +9,7 @@ struct PoseSample: Sendable {
     let pose: HeadPose
     var distance: Float?
     var epoch: UInt8?
+    var yawRate: Double?
 }
 
 /// 只接受新鲜、连续的角度数据。蓝牙连通或耳机支持点头接听，均不等于有运动流。
@@ -42,7 +43,9 @@ struct TrackingFilter {
             let rate = min(240, 1 / dt)
             frequency = Int((frequency == 0 ? rate : Double(frequency) * 0.85 + rate * 0.15).rounded())
         }
-        if let latest, dt > 0.002 && dt < 0.12 {
+        if let rate = value.yawRate, rate.isFinite {
+            velocity = min(400, max(-400, rate))
+        } else if let latest, dt > 0.002 && dt < 0.12 {
             let speed = HeadPose.wrap(value.pose.yaw - latest.pose.yaw) / dt
             velocity = velocity * 0.55 + 0.45 * min(400, max(-400, speed))
         } else { velocity = 0 }
@@ -102,13 +105,13 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
         return "\(permission) · \(mode)\(manager.isDeviceMotionActive ? "已启动" : "未启动")"
     }
 
-    @MainActor func start(bluetoothOutput: String? = nil) throws {
+    @MainActor func start(bluetoothOutput: String? = nil, activate: Bool = false) throws {
         let status = CMHeadphoneMotionManager.authorizationStatus()
         guard status != .restricted && status != .denied else { throw LabError.deniedMotion }
         if let bluetoothOutput {
             let direct = SonyMotionLink()
             link = direct
-            direct.start(bluetoothOutput)
+            direct.start(bluetoothOutput, activate: activate)
         }
         queue.maxConcurrentOperationCount = 1
         queue.qualityOfService = .userInteractive

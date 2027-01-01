@@ -315,3 +315,52 @@ extension SpatialLabTests {
         }
     }
 }
+
+extension SpatialLabTests {
+    func testVerifiedHIDPowerRequest() {
+        let marker = Data("#AndroidHeadTracker#1.0".utf8)
+        var map = Data([5,32,0x85,1,0x75,1,0x95,1])
+        func usage(_ low: UInt8, _ high: UInt8) { map.append(contentsOf: [10,low,high]) }
+        func control(_ identifier: UInt8, _ off: UInt8, _ on: UInt8) {
+            usage(identifier,3)
+            map.append(contentsOf: [0xa1,2])
+            usage(off,8)
+            usage(on,8)
+            map.append(contentsOf: [0xb1,0,0xc0])
+        }
+        control(0x16,0x40,0x41)
+        control(0x19,0x55,0x51)
+        usage(0x0e,3)
+        map.append(contentsOf: [0x75,6,0xb1,2])
+        let controlBytes = map
+        let input = Data([0x75,16,0x95,3,10,0x44,5,0x81,2,10,0x45,5,0x81,2,10,0x46,5,0x75,8,0x95,1,0x81,2])
+        map.append(input)
+        XCTAssertEqual(TrackerControl.activation(map: map, description: marker, original: Data([16])), Data([3]))
+        XCTAssertNil(TrackerControl.activation(map: map, description: Data("#AndroidHeadTracker#1.01".utf8), original: Data([0])))
+        XCTAssertEqual(TrackerControl.activation(map: map, description: marker + Data(repeating: 0, count: 16), original: Data([0])), Data([3]))
+        for bad in [Data(), Data([3]), Data([0,0]), Data([1]), Data([2])] {
+            XCTAssertNil(TrackerControl.activation(map: map, description: marker, original: bad))
+        }
+        XCTAssertNil(TrackerControl.activation(map: map, description: Data(), original: Data([0])))
+        XCTAssertNil(TrackerControl.activation(map: map.dropLast(), description: marker, original: Data([0])))
+        map = controlBytes
+        map.append(contentsOf: [0x75,1,10,0x10,0xf4,0xa1,2,10,0,0xf8,10,1,0xf8,0xb1,0,0xc0])
+        map.append(input)
+        XCTAssertEqual(TrackerControl.activation(map: map, description: Data("#AndroidHeadTracker#2.0#3".utf8), original: Data([0,0])), Data([3,0]))
+        XCTAssertNil(TrackerControl.activation(map: map, description: Data("#AndroidHeadTracker#2.0#2".utf8), original: Data([0,0])))
+    }
+
+    func testGyroVelocityAndBoundedPrediction() throws {
+        var data = Data(repeating: 0, count: 13)
+        data[11] = 0x10
+        let packet = try XCTUnwrap(TrackerPacket(data))
+        XCTAssertEqual(packet.velocity.z, 4, accuracy: 0.001)
+        var filter = TrackingFilter()
+        for i in 1...3 {
+            _ = filter.accept(PoseSample(time: Double(i) * 0.01, pose: packet.pose, yawRate: -229))
+        }
+        XCTAssertEqual(filter.projected(latency: 0.2).yaw, -10, accuracy: 0.001)
+        filter.recenter()
+        XCTAssertEqual(filter.projected(latency: 0.2).yaw, 0)
+    }
+}

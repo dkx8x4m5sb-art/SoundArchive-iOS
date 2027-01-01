@@ -54,6 +54,10 @@ struct ExternalListening: View {
             Toggle("同时尝试蓝牙 HID 直连", isOn: Binding(get: { lab.bluetoothMotion }, set: { lab.bluetoothMotion = $0 }))
                 .disabled(lab.active || lab.probing)
             if lab.bluetoothMotion {
+                Toggle("主动请求陀螺仪上报", isOn: Binding(get: { lab.activateTracker }, set: { lab.activateTracker = $0 }))
+                    .disabled(lab.active || lab.probing)
+                Text("开启后，仅对已验证并处于关闭状态的标准头追接口请求供电和 100 Hz 上报。结束时尝试恢复，若意外断开请重新连接耳机。")
+                    .font(.footnote).foregroundStyle(.secondary)
                 Text("仅检查 iOS 公开的同型号已连接配件。若系统隐藏头追服务，此路径不可用。").font(.footnote).foregroundStyle(.secondary)
             }
             Button(lab.probing ? "检测中，请左右转头…" : "检测耳机传感器直连", systemImage: "gyroscope") {
