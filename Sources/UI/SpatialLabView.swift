@@ -25,7 +25,7 @@ struct SpatialLabView: View {
                     SoundCompass(yaw: lab.direction.yaw, center: lab.center, fixed: lab.fixed,
                                  spread: (lab.clip?.channels.count ?? 0) > 1 ? lab.width : 0,
                                  layers: lab.clip?.split == true ? lab.mix : nil)
-                        .frame(height: 208)
+                        .frame(maxWidth: .infinity).frame(height: 208)
                         .accessibilityHidden(true)
                     trackingControls
                 } else {
@@ -96,13 +96,13 @@ struct SpatialLabView: View {
                 lab.load(url)
             }, onCancel: { picker = false })
         }
-        .confirmationDialog("下载约 84 MB 的分离模型？", isPresented: $confirmDownload, titleVisibility: .visible) {
+        .confirmationDialog("下载约 105 MB 的分离模型？", isPresented: $confirmDownload, titleVisibility: .visible) {
             Button("下载并分析") { lab.separate(model: true, download: true) }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("从 Hugging Face 下载 HTDemucs 权重并缓存在本机。不会上传音乐。分析使用 GPU，可能耗时数分钟，请保持 App 在前台。")
+            Text("从 Hugging Face 下载 HTDemucs 权重并缓存在本机。不会上传音乐。此版本需更换为 Core ML 模型，使用 CPU，可能耗时数分钟，请保持 App 在前台。")
         }
-        .confirmationDialog("HTDemucs · 约 84 MB", isPresented: $showModel, titleVisibility: .visible) {
+        .confirmationDialog("HTDemucs · 约 105 MB", isPresented: $showModel, titleVisibility: .visible) {
             Button("删除本机模型", role: .destructive) { lab.removeModel() }
             Button("取消", role: .cancel) {}
         }
@@ -172,7 +172,7 @@ struct SpatialLabView: View {
 
     @ViewBuilder private var systemControls: some View {
         LabeledContent("音频输出", value: lab.outputName)
-        LabeledContent("系统空间音频", value: lab.spatialEnabled ? "已启用" : "未开启或不支持")
+        LabeledContent("系统空间音频", value: lab.spatialEnabled ? "已启用" : "当前输出未启用")
         if lab.active {
             Label(lab.waiting ? "正在准备播放…" : "由 iPhone 播放", systemImage: "waveform")
                 .foregroundStyle(.secondary)

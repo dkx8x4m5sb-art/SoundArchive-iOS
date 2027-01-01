@@ -65,12 +65,27 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
     private let state = Mutex(State())
     private let manager = CMHeadphoneMotionManager()
     private let queue = OperationQueue()
+    private var polling = false
+    private var began = 0.0
+    private var received = false
+    private var lastAttempt = -1.0
+    @MainActor var summary: String {
+        let mode = polling ? "轮询" : "回调"
+        let permission: String
+        switch CMHeadphoneMotionManager.authorizationStatus() {
+        case .authorized: permission = "已授权"
+        case .notDetermined: permission = "未请求权限"
+        default: permission = "权限受限"
+        }
+        return "\(permission) · \(mode)\(manager.isDeviceMotionActive ? "已启动" : "未启动")"
+    }
 
     @MainActor func start() throws {
         let status = CMHeadphoneMotionManager.authorizationStatus()
         guard status != .restricted && status != .denied else { throw LabError.deniedMotion }
         queue.maxConcurrentOperationCount = 1
         queue.qualityOfService = .userInteractive
+        began = ProcessInfo.processInfo.systemUptime
         manager.delegate = self
         manager.startConnectionStatusUpdates()
         requestUpdates()
@@ -82,6 +97,10 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
     }
 
     private func requestUpdates() {
+        if polling {
+            if manager.isDeviceMotionAvailable && !manager.isDeviceMotionActive { manager.startDeviceMotionUpdates() }
+            return
+        }
         guard manager.isDeviceMotionAvailable, !manager.isDeviceMotionActive else { return }
         manager.startDeviceMotionUpdates(to: queue) { [weak self] motion, error in
             guard let motion, error == nil else {
@@ -109,10 +128,27 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
     @MainActor func read() throws -> PoseSample? {
         let status = CMHeadphoneMotionManager.authorizationStatus()
         if status == .restricted || status == .denied { throw LabError.deniedMotion }
-        return try state.withLock { state in
-            if state.failed || state.disconnected { throw LabError.noMotion }
-            return state.sample
+        let snapshot = state.withLock { $0 }
+        if snapshot.disconnected { throw LabError.noMotion }
+        let elapsed = ProcessInfo.processInfo.systemUptime - began
+        if !polling && !received && (elapsed >= 2.5 || snapshot.failed) {
+            manager.stopDeviceMotionUpdates()
+            polling = true
+            requestUpdates()
         }
+        if elapsed - lastAttempt >= 1 {
+            retryIfAvailable()
+            lastAttempt = elapsed
+        }
+        if polling {
+            guard let motion = manager.deviceMotion else { return nil }
+            return PoseSample(time: motion.timestamp,
+                              pose: HeadPose(yaw: -motion.attitude.yaw * 180 / .pi,
+                                             pitch: motion.attitude.pitch * 180 / .pi))
+        }
+        if snapshot.failed { throw LabError.noMotion }
+        if snapshot.sample != nil { received = true }
+        return snapshot.sample
     }
 
     @MainActor func stop() {

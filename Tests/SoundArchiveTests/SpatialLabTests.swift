@@ -216,3 +216,37 @@ final class SpatialLabTests: XCTestCase {
         XCTAssertFalse(lab.tracking)
     }
 }
+
+extension SpatialLabTests {
+    func testHybridFFTIdentity() throws {
+        let frames = CoreMLStems.frames
+        var signal = [Float](repeating: 0, count: frames)
+        for i in 4096..<(frames - 4096) { signal[i] = 0.25 * sinf(Float(i) * 0.0625) }
+        var bins = [(Float,Float)](repeating: (0,0), count: 2048 * 336)
+        try CoreMLStems.transform(signal) { h,b,r,i in bins[h*2048+b] = (r,i) }
+        let reconstructed = try CoreMLStems.inverse { h,b in bins[h*2048+b] }
+        var peak: Float = 0
+        for i in 8192..<(frames - 8192) { peak = max(peak,abs(reconstructed[i]-signal[i])) }
+        XCTAssertLessThan(peak, 0.0001)
+    }
+
+    #if targetEnvironment(simulator)
+    func testCoreMLFourStemInferenceOnSimulator() async throws {
+        // 仅模拟器用合成波形验证真正的神经网络路径，绝不接受快速分层替代。
+        let input = try fixture()
+        let result = try await StemSeparator.separate(input, allowDownload: true) { _, _ in }
+        XCTAssertEqual(result.kind, .model)
+        XCTAssertEqual(result.channels.count, 6)
+        var energy: Float = 0
+        for buffer in result.channels {
+            XCTAssertEqual(buffer.frameLength, 24031)
+            for i in 0..<Int(buffer.frameLength) {
+                let x = buffer.floatChannelData![0][i]
+                energy += x*x
+            }
+        }
+        XCTAssertTrue(energy.isFinite)
+        XCTAssertGreaterThan(energy, 0.01)
+    }
+    #endif
+}

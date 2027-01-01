@@ -54,7 +54,7 @@ struct ExternalListening: View {
             Button(lab.probing ? "检测中，请左右转头…" : "检测耳机传感器直连", systemImage: "gyroscope") {
                 lab.probe()
             }.disabled(lab.probing || lab.active || lab.loading)
-            if !lab.diagnostic.isEmpty { Text(lab.diagnostic).font(.footnote).textSelection(.enabled) }
+            if !lab.diagnostic.isEmpty && !lab.active { Text(lab.diagnostic).font(.footnote).textSelection(.enabled) }
             DisclosureGroup("耳机硬件 EQ 试听") {
                 if device != nil, let current = eq.current {
                     LabeledContent("耳机当前预设", value: eq.name(for: current))

@@ -1,9 +1,9 @@
 import Foundation
 import AVFAudio
 import Accelerate
-import Demucs
+import CoreML
 import CryptoKit
-import Metal
+
 
 struct SeparationIssue: LocalizedError {
     let detail: String
@@ -12,10 +12,7 @@ struct SeparationIssue: LocalizedError {
 }
 
 enum ModelIntegrity {
-    static let size = 84_030_696
-    static let digest = "8193504cdfb3943adaf039b8acb524a46e87ebf232c383ac7a32c80a6578423e"
-
-    static func check(_ file: URL, size expected: Int = size, sha: String = digest) throws {
+    static func check(_ file: URL, size expected: Int, sha: String) throws {
         guard try file.resourceValues(forKeys: [.fileSizeKey]).fileSize == expected else {
             throw SeparationIssue("模型文件大小不符，请重新下载。")
         }
@@ -37,7 +34,7 @@ enum StagePart: Int, CaseIterable, Sendable {
 
     var name: String { ["人声", "贝斯", "鼓组", "其他乐器"][rawValue] }
     var layer: String { ["中置", "低频", "瞬态", "侧声与伴奏"][rawValue] }
-    var symbol: String { ["mic.fill", "guitars.fill", "drum.fill", "pianokeys"][rawValue] }
+    var symbol: String { ["mic.fill", "speaker.wave.2.fill", "waveform", "pianokeys"][rawValue] }
 }
 
 struct StageMix: Sendable {
@@ -59,14 +56,14 @@ struct StageMix: Sendable {
     }
 }
 
-private final class ModelTransfer: NSObject, URLSessionDownloadDelegate {
+final class ModelTransfer: NSObject, URLSessionDownloadDelegate {
     let progress: StemSeparator.Progress
     init(progress: @escaping StemSeparator.Progress) { self.progress = progress }
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didWriteData bytesWritten: Int64, totalBytesWritten total: Int64, totalBytesExpectedToWrite expected: Int64) {
         if total / 524288 != (total - bytesWritten) / 524288 {
-            progress("下载模型", Double(total) / Double(ModelIntegrity.size))
+            progress("下载模型", Double(total) / 104599040)
         }
     }
 }
@@ -74,19 +71,11 @@ private final class ModelTransfer: NSObject, URLSessionDownloadDelegate {
 enum StemSeparator {
     typealias Progress = @Sendable (String, Double) -> Void
 
-    private static let configure: Void = {
-        let root = URL.cachesDirectory.appendingPathComponent("SpatialModels", isDirectory: true)
-        DemucsEngine.configureCacheDirectory(root)
-    }()
-
-    static var hasModel: Bool {
-        _ = configure
-        return DemucsEngine.isDownloaded(.fourStem)
-    }
+    static var hasModel: Bool { FileManager.default.fileExists(atPath: CoreMLStems.compiled.path) }
 
     static func removeModel() {
-        _ = configure
-        DemucsEngine.deleteDownload(.fourStem)
+        try? FileManager.default.removeItem(at: CoreMLStems.compiled)
+        try? FileManager.default.removeItem(at: CoreMLStems.legacy)
     }
 
     private static func allocate(_ clip: SpatialClip, kind: SpatialClip.Kind) throws -> SpatialClip {
@@ -104,44 +93,23 @@ enum StemSeparator {
         return SpatialClip(buffers, title: clip.title, kind: kind)
     }
 
-    /// 按片段推理，不把整首歌的八路浮点数组同时送过 Swift / Rust 接口。
     static func separate(_ clip: SpatialClip, allowDownload: Bool,
                          progress: @escaping Progress) async throws -> SpatialClip {
-        let cached = hasModel
-        if !cached {
-            guard allowDownload else { throw DemucsError.notDownloaded(modelID: "htdemucs") }
-            let url = URL(string: "https://huggingface.co/set-soft/audio_separation/resolve/939723568b2dca203e61cc7294317ba38549964f/Demucs/htdemucs.safetensors?download=true")!
+        if !hasModel {
+            guard allowDownload else { throw SeparationIssue("请先下载 Core ML 模型。") }
             progress("下载模型", 0)
-            let (temp, response) = try await URLSession.shared.download(from: url, delegate: ModelTransfer(progress: progress))
-            defer { try? FileManager.default.removeItem(at: temp) }
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-                throw SeparationIssue("模型下载未返回完整文件，请检查网络。")
-            }
-            progress("校验模型", 0)
-            try ModelIntegrity.check(temp)
-            let root = URL.cachesDirectory.appendingPathComponent("SpatialModels", isDirectory: true)
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            try Task.checkCancellation()
-            try FileManager.default.moveItem(at: temp, to: root.appendingPathComponent("htdemucs.safetensors"))
+            try await CoreMLStems.install(progress: progress)
         }
         try Task.checkCancellation()
-        progress("校验模型", 0)
-        guard let file = DemucsEngine.downloadedFileURL(for: .fourStem) else {
-            throw SeparationIssue("找不到下载的四声部模型，请重新下载。")
+        progress("加载 Core ML 模型", 0)
+        let config = MLModelConfiguration()
+        config.computeUnits = .cpuOnly
+        let engine: MLModel
+        do { engine = try MLModel(contentsOf: CoreMLStems.compiled, configuration: config) }
+        catch {
+            try? FileManager.default.removeItem(at: CoreMLStems.compiled)
+            throw SeparationIssue("Core ML 加载失败 · " + String(error.localizedDescription.prefix(180)))
         }
-        do { if cached { try ModelIntegrity.check(file) } }
-        catch let issue as SeparationIssue {
-            removeModel()
-            throw issue
-        }
-        guard MTLCreateSystemDefaultDevice() != nil else {
-            throw SeparationIssue("当前设备无法使用 Metal 推理。")
-        }
-        progress("加载模型", 0)
-        let engine = DemucsEngine()
-        do { try await engine.load(.fourStem) }
-        catch { throw SeparationIssue("模型加载失败 · " + String(error.localizedDescription.prefix(180))) }
-        try Task.checkCancellation()
         let result = try allocate(clip, kind: .model)
         let total = Int(clip.channels[0].frameLength)
         let rate = Int(clip.channels[0].format.sampleRate.rounded())
@@ -156,21 +124,14 @@ enum StemSeparator {
                 let data = clip.channels[channel].floatChannelData![0] + base
                 return Array(UnsafeBufferPointer(start: data, count: count))
             }
-            let stems: [Stem]
-            do {
-                stems = try await engine.separate(left: samples(0), right: samples(clip.channels.count - 1),
-                                                  sampleRate: UInt32(rate)) { event in
-                    progress("分离声部", (Double(base) + event.fraction * Double(count)) / Double(total))
-                }
-            } catch {
-                throw SeparationIssue("第 " + String(start / rate) + " 秒推理失败 · " + String(error.localizedDescription.prefix(180)))
+            progress("Core ML 分离声部", Double(base) / Double(total))
+            let stems = try autoreleasepool {
+                try CoreMLStems.predict(engine, left: samples(0), right: samples(clip.channels.count - 1), rate: rate)
             }
             try Task.checkCancellation()
-            for (index, kind) in [StemKind.vocals, .bass, .drums, .other].enumerated() {
-                guard let stem = stems.first(where: { $0.kind == kind }),
-                      stem.left.count == count, stem.right.count == count else { throw SeparationIssue("模型返回的声部或采样帧数不完整。") }
+            for (index, first) in [6, 2, 0, 4].enumerated() {
                 let channel = [0, 1, 2, 4][index]
-                try blend(stem.left, stem.right, into: result, channel: channel, start: start,
+                try blend(stems[first], stems[first+1], into: result, channel: channel, start: start,
                           overlap: start == 0 ? 0 : overlap)
             }
             if end == total { break }

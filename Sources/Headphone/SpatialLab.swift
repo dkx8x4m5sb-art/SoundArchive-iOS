@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import AVFoundation
 import ARKit
-import Demucs
+
 
 @MainActor @Observable
 final class SpatialLab {
@@ -67,24 +67,29 @@ final class SpatialLab {
                 var samples = 0
                 var last: TimeInterval = -1
                 var angle = 0.0
-                for i in 0..<300 {
+                var lastArrival = -1.0
+                var valid = false
+                for _ in 0..<400 {
                     try await Task.sleep(for: .milliseconds(20))
-                    if i % 50 == 0 { feed.retryIfAvailable() }
                     if let sample = try feed.read(), sample.time > last {
                         last = sample.time
+                        lastArrival = ProcessInfo.processInfo.systemUptime
                         samples += 1
-                        if measurements.accept(sample) {
+                        valid = measurements.accept(sample)
+                        if valid {
                             angle = max(angle, abs(measurements.pose.yaw))
                             diagnostic = "耳机姿态 · \(measurements.frequency) Hz · 最大转角 \(Int(angle))°"
                         }
                     }
                 }
-                if samples < 3 || measurements.frequency == 0 {
-                    diagnostic = feed.available ? "iOS 已识别运动设备，但没有连续姿态。请重新佩戴并重试。" :
-                        "iOS 未向 App 提供耳机运动接口。点头接听不代表能读取转角。"
+                let stale = ProcessInfo.processInfo.systemUptime - lastArrival > 0.45
+                if !valid || stale {
+                    diagnostic = "未收到连续耳机姿态 · \(samples) 帧。" +
+                        (feed.available ? "iOS 报告接口可用，未确认耳机支持。" : "iOS 未提供运动接口。")
                 } else if angle < 2 {
-                    diagnostic = "收到运动数据，未测到明显转动。请转头再试。"
+                    diagnostic = "收到 \(samples) 帧，未测到明显转动。请转头再试。"
                 }
+                diagnostic += "\n" + feed.summary
             } catch {
                 if !Task.isCancelled { diagnostic = error.localizedDescription }
             }
@@ -145,12 +150,8 @@ final class SpatialLab {
                     try Task.checkCancellation()
                     let reason: String
                     if let issue = error as? SeparationIssue { reason = issue.detail }
-                    else if let error = error as? DemucsError {
-                        switch error {
-                        case .downloadFailed, .notDownloaded: reason = "模型未下载完成，请检查网络后重试。"
-                        default: reason = String(error.localizedDescription.prefix(180))
-                        }
-                    } else { reason = "模型处理失败 · " + String(error.localizedDescription.prefix(180)) }
+                    else if error is URLError { reason = "模型下载失败 · " + error.localizedDescription }
+                    else { reason = "Core ML 分离失败 · " + String(error.localizedDescription.prefix(180)) }
                     update("AI 失败，正在快速分层", 0)
                     let layers = try StemSeparator.quick(input, progress: update)
                     return SpatialClip(layers.channels, title: input.title, kind: .quick,
@@ -215,15 +216,7 @@ final class SpatialLab {
                 mix = StageMix()
             } catch {
                 guard !Task.isCancelled, operation == id else { return }
-                if let issue = error as? DemucsError {
-                    switch issue {
-                    case .downloadFailed, .notDownloaded:
-                        message = "模型未下载完成。请检查网络或选择离线快速分层。"
-                    default: message = LabError.separation.localizedDescription
-                    }
-                } else {
-                    message = (error as? LabError)?.localizedDescription ?? LabError.audioFile.localizedDescription
-                }
+                message = (error as? LabError)?.localizedDescription ?? LabError.audioFile.localizedDescription
             }
         }
     }
@@ -343,7 +336,7 @@ final class SpatialLab {
                     tracking = false
                     frequency = 0
                     depthCM = nil
-                    if motion != nil && now - last > 5 { throw LabError.noMotion }
+                    if motion != nil && now - last > 8 { throw LabError.noMotion }
                     if now - last > 10 { throw LabError.tracking }
                 }
             } catch let reason as LabError {
