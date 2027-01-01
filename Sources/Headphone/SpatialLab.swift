@@ -18,7 +18,7 @@ final class SpatialLab {
     var manual: Double = 0 { didSet { if mode == .manual { pose = HeadPose(yaw: manual); render() } } }
     var reverse = false { didSet { render() } }
     var fixed = true { didSet { render() } }
-    var volume: Float = 0.45 { didSet { stage?.room.outputVolume = volume } }
+    var volume: Float = 0.45 { didSet { stage?.engine.mainMixerNode.outputVolume = volume } }
     var message = ""
     private(set) var clip: SpatialClip?
     private(set) var pose = HeadPose()
@@ -105,7 +105,7 @@ final class SpatialLab {
                 routeID = port.uid
                 outputName = port.portName
                 let graph = try SpatialStage(clip: clip, sampleRate: session.sampleRate)
-                graph.room.outputVolume = volume
+                graph.engine.mainMixerNode.outputVolume = volume
                 stage = graph
                 render()
                 try graph.start()

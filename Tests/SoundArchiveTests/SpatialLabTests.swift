@@ -55,9 +55,11 @@ final class SpatialLabTests: XCTestCase {
             try stage.start()
             let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024))
             var sums = [0.0, 0.0]
+            var rendered = 0
             for n in 0..<32 {
                 let status = try engine.renderOffline(1024, to: buffer)
                 guard status == .success, n >= 8 else { continue }
+                rendered += Int(buffer.frameLength)
                 for channel in 0..<2 {
                     for i in 0..<Int(buffer.frameLength) {
                         let x = Double(buffer.floatChannelData![channel][i])
@@ -65,6 +67,7 @@ final class SpatialLabTests: XCTestCase {
                     }
                 }
             }
+            XCTAssertGreaterThan(rendered, 8192)
             return (sums[0], sums[1])
         }
         let right = try energy(80)

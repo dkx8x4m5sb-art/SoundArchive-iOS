@@ -1,6 +1,7 @@
 import Foundation
 import AVFAudio
 import simd
+import Synchronization
 
 /// 右转为正，仰头为正。听众固定朝向 -Z，将房间中的声源换算到头部坐标系。
 struct HeadPose: Equatable, Sendable {
@@ -111,56 +112,108 @@ final class SpatialClip: @unchecked Sendable {
     }
 }
 
+/// 主线程只写目标坐标。读指针、滤波状态和延迟线只由音频回调访问。
+private final class BinauralSource: @unchecked Sendable {
+    private let target = Atomic<UInt64>(0)
+    private let samples: AVAudioPCMBuffer
+    private let gain: Float
+    private var cursor = 0
+    private var side: Float = 0
+    private var rear: Float = 0
+    private var height: Float = 0
+    private var low: Float = 0
+
+    init(buffer: AVAudioPCMBuffer, gain: Float) {
+        samples = buffer
+        self.gain = gain
+    }
+
+    func aim(_ point: AVAudio3DPoint) {
+        func pack(_ coordinate: Float) -> UInt64 {
+            UInt64((min(1, max(-1, coordinate)) + 1) * 16384)
+        }
+        target.store(pack(point.x) | (pack(point.z) << 16) | (pack(point.y) << 32), ordering: .relaxed)
+    }
+
+    func mix(into left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>,
+             count: Int, initialize: Bool) {
+        let bits = target.load(ordering: .relaxed)
+        let x = Float(bits & 65535) / 16384 - 1
+        let back = (Float((bits >> 16) & 65535) / 16384) * 0.5
+        let up = Float((bits >> 32) & 65535) / 16384 - 1
+        let rate = Float(samples.format.sampleRate)
+        let length = Int(samples.frameLength)
+        let data = samples.floatChannelData![0]
+        let slew = 1 / (rate * 0.008)
+        let filter = 1 - expf(-2 * .pi * 1650 / rate)
+        let maxDelay = rate * 0.00065
+        for i in 0..<count {
+            side += (x - side) * slew
+            rear += (back - rear) * slew
+            height += (up - height) * slew
+            // 远耳最多迟到约 650 微秒。插值消除转头时整采样跳变产生的杂音。
+            let delay = abs(side) * maxDelay
+            let whole = Int(delay)
+            let fraction = delay - Float(whole)
+            let t = (cursor + length - whole % length) % length
+            let previous = t == 0 ? length - 1 : t - 1
+            let near = data[cursor]
+            let far = data[t] + fraction * (data[previous] - data[t])
+            low += filter * (far - low)
+            let shadow = abs(side)
+            let muffled = (far + (low - far) * (0.82 * shadow)) * (1 - 0.38 * shadow)
+            // 用短反射和高频衰减近似前后及俯仰差异。
+            let lag = Int(rate * (0.00009 - height * 0.000035))
+            let reflection = data[(cursor + length - lag % length) % length]
+            let ambient = reflection * (0.11 + 0.12 * rear) + low * 0.23 * rear
+            let direct = 0.87 - 0.39 * rear
+            let l = ((side > 0 ? muffled : near) * direct + ambient) * gain
+            let r = ((side < 0 ? muffled : near) * direct + ambient) * gain
+            left[i] = initialize ? l : left[i] + l
+            right[i] = initialize ? r : right[i] + r
+            cursor += 1
+            if cursor == length { cursor = 0 }
+        }
+    }
+}
+
 final class SpatialStage {
     let engine = AVAudioEngine()
-    let room = AVAudioEnvironmentNode()
-    private let players: [AVAudioPlayerNode]
-    private let sources: [AVAudioMixerNode]
-    private let clip: SpatialClip
+    private let sources: [BinauralSource]
 
     init(clip: SpatialClip, sampleRate: Double) throws {
-        self.clip = clip
-        players = clip.channels.map { _ in AVAudioPlayerNode() }
-        sources = clip.channels.map { _ in AVAudioMixerNode() }
-        guard let mono = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
-              let output = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2) else {
+        guard sampleRate > 0, let rate = clip.channels.first?.format.sampleRate,
+              let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2) else {
             throw LabError.headphones
         }
-        engine.attach(room)
-        engine.connect(room, to: engine.mainMixerNode, format: output)
-        for (i, player) in players.enumerated() {
-            engine.attach(player)
-            let source = sources[i]
-            engine.attach(source)
-            engine.connect(player, to: source, format: clip.channels[i].format)
-            engine.connect(source, to: room, fromBus: 0, toBus: AVAudioNodeBus(i), format: mono)
-            source.renderingAlgorithm = .HRTF
-            source.sourceMode = .pointSource
-            player.volume = players.count == 1 ? 0.65 : 0.42
+        let voices = clip.channels.map { BinauralSource(buffer: $0, gain: clip.channels.count == 1 ? 0.65 : 0.42) }
+        sources = voices
+        // 两个虚拟声源共用渲染时钟，由主混音器适配蓝牙输出采样率。
+        let node = AVAudioSourceNode(format: format) { _, _, frames, list in
+            let channels = UnsafeMutableAudioBufferListPointer(list)
+            guard channels.count == 2, let l = channels[0].mData, let r = channels[1].mData else { return -50 }
+            for i in voices.indices {
+                voices[i].mix(into: l.assumingMemoryBound(to: Float.self),
+                              r.assumingMemoryBound(to: Float.self), count: Int(frames), initialize: i == 0)
+            }
+            return 0
         }
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
         orient(HeadPose(), center: 0, width: 60)
     }
 
     func orient(_ pose: HeadPose, center: Double, width: Double) {
-        for (i, player) in sources.enumerated() {
-            let offset = players.count == 1 ? 0 : (i == 0 ? -width / 2 : width / 2)
-            player.position = pose.position(azimuth: center + offset)
+        for (i, source) in sources.enumerated() {
+            let offset = sources.count == 1 ? 0 : (i == 0 ? -width / 2 : width / 2)
+            source.aim(pose.position(azimuth: center + offset))
         }
     }
 
     func start() throws {
         engine.prepare()
         try engine.start()
-        for (i, player) in players.enumerated() {
-            player.scheduleBuffer(clip.channels[i], at: nil, options: .loops)
-        }
-        let when = engine.isInManualRenderingMode ? nil :
-            AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.06))
-        for player in players { player.play(at: when) }
     }
 
-    func stop() {
-        engine.stop()
-        for player in players { player.stop() }
-    }
+    func stop() { engine.stop() }
 }
