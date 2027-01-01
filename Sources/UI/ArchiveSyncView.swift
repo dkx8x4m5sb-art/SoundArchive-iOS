@@ -87,6 +87,7 @@ private struct ArchiveOwnershipView: View {
     @State private var selected = Set<ArchiveOwnershipGroup.Key>()
     @State private var confirming = false
     @State private var confirmedAccount: String?
+    @State private var confirmedRows = Set<UUID>()
     @State private var failure: String?
 
     var body: some View {
@@ -126,7 +127,11 @@ private struct ArchiveOwnershipView: View {
                 Section {
                     Button("确认归属并同步 \(count) 条") {
                         confirmedAccount = session.currentAccount?.id
-                        confirming = true
+                        confirmedRows = Set(records.compactMap { record in
+                            guard let key = ArchiveOwnershipGroup.key(record), selected.contains(key) else { return nil }
+                            return record.id
+                        })
+                        confirming = !confirmedRows.isEmpty
                     }.disabled(count == 0 || sync.busy || !session.isSignedIn)
                     if let failure { Text(failure).foregroundStyle(.secondary).font(.footnote) }
                 }
@@ -138,12 +143,13 @@ private struct ArchiveOwnershipView: View {
             selected.removeAll()
             confirming = false
             confirmedAccount = nil
+            confirmedRows.removeAll()
         }
-        .confirmationDialog("将 \(count) 条记录归入 \(accountName) 并上传？", isPresented: $confirming, titleVisibility: .visible) {
+        .confirmationDialog("将 \(confirmedRows.count) 条记录归入 \(accountName) 并上传？", isPresented: $confirming, titleVisibility: .visible) {
             Button("确认归属并上传") {
                 guard let account = confirmedAccount, account == session.currentAccount?.id else { return }
                 do {
-                    try sync.claim(keys: selected, accountID: account, in: context)
+                    try sync.claim(recordIDs: confirmedRows, accountID: account, in: context)
                     Task { await sync.sync(in: context, automatic: false) }
                     dismiss()
                 } catch { failure = "未能确认归属，请重新检查当前账号和本机记录。" }

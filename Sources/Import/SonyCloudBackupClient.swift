@@ -127,8 +127,13 @@ struct SonyCloudBackupClient: Sendable {
         let plain = ISO8601DateFormatter()
         plain.formatOptions = [.withInternetDateTime]
 
-        let medias: [SonyCloudBackupMedia] = items.compactMap { item in
-            guard let key = item["media_data_key"] as? String, !key.isEmpty else { return nil }
+        var seen = Set<String>()
+        let medias: [SonyCloudBackupMedia] = try items.map { item in
+            // 列表异常不能被当成没有备份，尤其不能据此发起创建。
+            guard let key = item["media_data_key"] as? String, !key.isEmpty,
+                  key == key.trimmingCharacters(in: .whitespacesAndNewlines), seen.insert(key).inserted else {
+                throw SonyCloudBackupError.invalidResponse("/media_data")
+            }
             let raw = item["modified_time"] as? String ?? ""
             let date = withFraction.date(from: raw) ?? plain.date(from: raw)
             return SonyCloudBackupMedia(key: key, modifiedAt: date)

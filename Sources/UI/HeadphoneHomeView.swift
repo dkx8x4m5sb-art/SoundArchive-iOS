@@ -101,7 +101,7 @@ struct HeadphoneHomeView: View {
 
     private var connectionCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Toggle("自动连接", isOn: Binding(get: { controller.autoConnect }, set: controller.setAutoConnect))
+            Toggle("自动连接", isOn: Binding(get: { controller.autoConnect }, set: { value in controller.setAutoConnect(value) }))
             if controller.state.isConnected && !controller.firmwareVersion.isEmpty {
                 Divider()
                 LabeledContent("固件版本", value: controller.firmwareVersion)
@@ -279,6 +279,7 @@ private struct HomeUsageCard: View {
     @Query(sort: \ArchiveRecord.timestamp, order: .reverse) private var records: [ArchiveRecord]
     @Query(sort: \ArchiveDevice.name) private var devices: [ArchiveDevice]
     @State private var totals: UsageAnalytics.OverallTotals?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Button(action: onOpenUsage) {
@@ -289,11 +290,27 @@ private struct HomeUsageCard: View {
                     Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
                 }
                 if let totals, totals.sessionCount > 0 {
-                    Text(ArchiveFormat.minutes(totals.totalMinutes))
-                        .font(.title.bold().monospacedDigit()).fontDesign(.rounded)
-                        .lineLimit(1).minimumScaleFactor(0.7)
-                    Text("累计使用 \(totals.activeDays) 天 · \(totals.sessionCount) 次")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                    let layout = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                        : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+                    layout {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(ArchiveFormat.minutes(totals.totalMinutes))
+                                .font(.title.bold().monospacedDigit()).fontDesign(.rounded)
+                                .lineLimit(1).minimumScaleFactor(0.65)
+                            Text("累计 \(totals.activeDays) 天 · \(totals.sessionCount) 次")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        if let last = totals.lastWeek.last {
+                            VStack(alignment: .trailing, spacing: 6) {
+                                WeekBars(points: totals.lastWeek)
+                                    .frame(width: 88, height: 34)
+                                Text("截至 \(ArchiveFormat.shortDay(last.id)) 的 7 天")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                 } else if totals != nil {
                     Text("导入使用记录或从云端恢复，查看使用趋势。")
                         .font(.subheadline).foregroundStyle(.secondary)
@@ -321,5 +338,26 @@ private struct HomeUsageCard: View {
             UsageAnalytics.buildOverallTotals(records: values, devices: deviceValues)
         }.value
         if !Task.isCancelled { totals = result }
+    }
+}
+
+private struct WeekBars: View {
+    let points: [UsageAnalytics.DailyPoint]
+
+    var body: some View {
+        let peak = max(points.map(\.minutes).max() ?? 0, 1)
+        GeometryReader { geo in
+            HStack(alignment: .bottom, spacing: 4) {
+                ForEach(points) { item in
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill((item.minutes == 0 ? Color.secondary.opacity(0.22) : Color.accentColor).gradient)
+                        .frame(height: max(3, geo.size.height * (item.minutes / peak)))
+                }
+            }
+            .frame(maxHeight: .infinity, alignment: .bottom)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("七天合计")
+        .accessibilityValue(ArchiveFormat.minutes(points.reduce(0) { $0 + $1.minutes }))
     }
 }

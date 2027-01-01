@@ -171,6 +171,28 @@ final class SonySessionTests: XCTestCase {
         XCTAssertEqual(calls.withLock { $0 }, 1)
     }
 
+    func testConfiguredLoginSurvivesRestartAndRenewsWithTheSameClient() async throws {
+        let storage = MemorySessionStorage()
+        let first = SonySessionStore(storage: storage, config: .cn(clientID: ""))
+        first.signIn(response: SonyTokenResponse(accessToken: "old", refreshToken: "test-refresh",
+                                                 idToken: nil, tokenType: "Bearer", expiresIn: 1),
+                     account: "A", clientID: "test-client")
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        StubURLProtocol.handler = { _ in
+            (200, Data(#"{"access_token":"fresh","token_type":"Bearer","expires_in":1800}"#.utf8))
+        }
+        let client = SonyOAuthClient(config: .cn(clientID: ""), session: session)
+        let restarted = SonySessionStore(storage: storage, config: .cn(clientID: ""), client: client)
+        XCTAssertEqual(restarted.currentAccount?.clientID, "test-client")
+        let token = try await restarted.validAccessToken()
+        XCTAssertEqual(token, "fresh")
+        restarted.signOut()
+        XCTAssertNil(storage.data)
+    }
+
     // MARK: - 多账号共存与切换
 
     func testMultipleAccountsCoexistAndSwitch() {

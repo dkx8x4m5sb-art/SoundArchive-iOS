@@ -92,6 +92,7 @@ struct DataCenterView: View {
 
     @State private var showImporter = false
     @State private var isImporting = false
+    @State private var importAccount: String?
     @State private var alertMessage: String?
     @State private var showExporter = false
     @State private var exportDocument = DataCenterExportDocument(data: Data())
@@ -99,7 +100,11 @@ struct DataCenterView: View {
     var body: some View {
         List {
             Section("本地数据") {
-                Button { showImporter = true } label: { Label("导入 Sound Connect ZIP", systemImage: "doc.zipper") }
+                Button {
+                    importAccount = session.currentAccount?.id
+                    showImporter = true
+                } label: { Label("导入 Sound Connect ZIP", systemImage: "doc.zipper") }
+                    .disabled(isImporting || sync.manualUpload)
                 Button { prepareExport() } label: { Label("导出档案数据 JSON", systemImage: "square.and.arrow.up") }
                 Text(importNote)
                     .font(.footnote).foregroundStyle(.secondary)
@@ -187,19 +192,19 @@ struct DataCenterView: View {
     private func performImport(_ url: URL) async {
         isImporting = true
         defer { isImporting = false }
-        var staged: URL?
+        let owner = importAccount
+        guard owner == session.currentAccount?.id else {
+            alertMessage = "账号已更换。请核对当前账号后重新选择数据包。"
+            return
+        }
         do {
-            let local = try PickedFile.materialize(url)
-            staged = local
-            let owner = session.currentAccount?.id
-            let report = try ArchiveImporter().importZIP(local, into: context, ownerID: owner)
+            let report = try await ArchiveImportWorker.shared.importDocument(url, container: context.container, ownerID: owner)
             if owner != nil, owner == session.currentAccount?.id, sync.enabled {
                 Task { await sync.sync(in: context) }
             }
             let warningText = report.warnings.isEmpty ? "无" : report.warnings.joined(separator: "\n")
             alertMessage = "导入完成\n新增：\(report.inserted) 条\n重复：\(report.duplicates) 条\n发现文件：\(report.discoveredFiles.count) 个\n提示：\(warningText)"
         } catch { alertMessage = "导入失败：\(error.localizedDescription)" }
-        if let staged { try? FileManager.default.removeItem(at: staged) }
     }
 }
 

@@ -32,6 +32,14 @@ struct HeadphoneEqualizer {
     private(set) var stepCount = 0
     private(set) var curve: EqualizerCurve?
     private(set) var pendingCurve: EqualizerCurve?
+    private(set) var queuedCurve: EqualizerCurve?
+    var displayedCurve: EqualizerCurve? { queuedCurve ?? pendingCurve ?? curve }
+
+    private mutating func clearWrite() {
+        pending = nil
+        pendingCurve = nil
+        queuedCurve = nil
+    }
 
     var supportsCustom: Bool {
         bandCount == 6 && stepCount == 21 && presets.contains { $0.id == 0xA0 }
@@ -42,8 +50,7 @@ struct HeadphoneEqualizer {
         stepCount = steps
         updatePresets(presets)
         if !supportsCustom, pendingCurve != nil {
-            pending = nil
-            pendingCurve = nil
+            clearWrite()
         }
     }
 
@@ -62,16 +69,14 @@ struct HeadphoneEqualizer {
         receivedCapability = true
         presets = values
         if let pending, !values.contains(where: { $0.id == pending }) {
-            self.pending = nil
-            pendingCurve = nil
+            clearWrite()
         }
     }
 
     mutating func updateAvailability(_ value: Bool) {
         available = value
         if !value {
-            pending = nil
-            pendingCurve = nil
+            clearWrite()
             timedOut = false
         }
     }
@@ -85,28 +90,40 @@ struct HeadphoneEqualizer {
     }
 
     mutating func requestCurve(_ newCurve: EqualizerCurve) -> Bool {
-        guard available != false, supportsCustom, pending == nil,
-              current != 0xA0 || curve != newCurve else { return false }
+        guard available != false, supportsCustom else { return false }
+        // 耳机确认上一条命令时允许继续调节，只保留用户最后一次松手时的完整曲线。
+        if let pendingCurve {
+            queuedCurve = pendingCurve == newCurve ? nil : newCurve
+            return false
+        }
+        guard pending == nil, current != 0xA0 || curve != newCurve else { return false }
         pending = 0xA0
         pendingCurve = newCurve
         timedOut = false
         return true
     }
 
-    mutating func receive(_ id: UInt8, steps: [UInt8] = []) {
+    /// 仅在写入已确认时返回队列中较新的曲线。过时的通知不得触发下一次写入。
+    @discardableResult
+    mutating func receive(_ id: UInt8, steps: [UInt8] = []) -> EqualizerCurve? {
         current = id
         curve = EqualizerCurve(steps: steps)
-        if pending == id, pendingCurve == nil || pendingCurve == curve {
-            pending = nil
-            pendingCurve = nil
-        }
         timedOut = false
+        guard pending == id, pendingCurve == nil || pendingCurve == curve else { return nil }
+        let next = queuedCurve
+        clearWrite()
+        return next
+    }
+
+    func matchesPending(_ payload: [UInt8]) -> Bool {
+        guard let pending else { return false }
+        if let pendingCurve { return payload == MDRMessage.setCustomEqualizer(pendingCurve) }
+        return payload == MDRMessage.setEqPreset(pending)
     }
 
     mutating func expireRequest() {
         guard pending != nil else { return }
-        pending = nil
-        pendingCurve = nil
+        clearWrite()
         timedOut = true
     }
 }

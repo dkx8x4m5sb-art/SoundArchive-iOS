@@ -162,8 +162,8 @@ struct CloudBackupSyncView: View {
             }
         }
         .sheet(isPresented: $showLogin) {
-            SonyLoginSheet { response, account in
-                session.signIn(response: response, account: account)
+            SonyLoginSheet { response, account, clientID in
+                session.signIn(response: response, account: account, clientID: clientID)
                 outcomes = []
                 errorMessage = nil
             }

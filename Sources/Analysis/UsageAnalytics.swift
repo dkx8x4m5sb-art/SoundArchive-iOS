@@ -50,7 +50,7 @@ enum UsageAnalytics {
 
     // MARK: - 会话
 
-    /// 取 `duration` 记录为使用时段，按「设备 + 开始分钟 + 时长」去重，
+    /// 取 `duration` 记录为使用时段，按设备与毫秒级起止时间去重，
     /// 避免同一批数据经本地 ZIP 与云端备份各导入一次后被重复计数。
     static func sessions(from records: [ArchiveRecord]) -> [Session] {
         sessions(fromValues: values(records))
@@ -75,8 +75,8 @@ enum UsageAnalytics {
         guard days > 0 else {
             return buckets.map { DailyPoint(id: $0.key, minutes: $0.value) }.sorted { $0.id < $1.id }
         }
-        let today = calendar.startOfDay(for: .now)
-        guard let cutoff = calendar.date(byAdding: .day, value: -(days - 1), to: today) else { return [] }
+        guard let last = buckets.keys.max(),
+              let cutoff = calendar.date(byAdding: .day, value: -(days - 1), to: last) else { return [] }
         return (0..<days).compactMap { offset in
             guard let day = calendar.date(byAdding: .day, value: offset, to: cutoff) else { return nil }
             return DailyPoint(id: day, minutes: buckets[day] ?? 0)

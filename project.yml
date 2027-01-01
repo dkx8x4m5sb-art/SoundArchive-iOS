@@ -23,8 +23,7 @@ targets:
     info:
       path: Info.plist
       properties:
-        # Sound Connect 中国区 OAuth client_id（从 Sound Connect 抓包 /token 请求体
-        # 或授权 URL 的 client_id 参数获取）。以 REPLACE 开头的占位值视为未配置。
+        # Sony 中国区 OAuth 客户端标识。以 REPLACE 开头的占位值视为未配置，登录时可手填。
         SonyAuthClientID: REPLACE_WITH_SOUND_CONNECT_CLIENT_ID
         # INFOPLIST_KEY_ 对这两个自定义/文档共享键不起作用，直接写进 Info.plist。
         UIFileSharingEnabled: true

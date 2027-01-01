@@ -3,6 +3,8 @@ import Charts
 
 struct ListeningReportView: View {
     let snapshot: UsageAnalytics.Snapshot
+    var fixedDeviceID: String? = nil
+    private var filterID: String? { fixedDeviceID ?? deviceID }
     @State private var range = ListeningReport.Range.week
     @State private var deviceID: String?
     @State private var offset = 0
@@ -18,7 +20,7 @@ struct ListeningReportView: View {
     }
 
     private var selection: Selection {
-        Selection(device: deviceID, range: range, offset: offset,
+        Selection(device: filterID, range: range, offset: offset,
                   count: snapshot.sessions.count, last: snapshot.sessions.last?.start, total: snapshot.totalMinutes)
     }
 
@@ -29,7 +31,7 @@ struct ListeningReportView: View {
             HStack {
                 Text("使用时长").font(.headline)
                 Spacer()
-                if devices.count > 1 {
+                if fixedDeviceID == nil, devices.count > 1 {
                     Menu {
                         Picker("设备", selection: $deviceID) {
                             Text("全部设备").tag(String?.none)
@@ -53,7 +55,7 @@ struct ListeningReportView: View {
                     Button { offset -= 1 } label: {
                         Image(systemName: "chevron.left").frame(width: 44, height: 44)
                     }.accessibilityLabel("上一时段")
-                        .disabled(report.start <= (devices.first { $0.id == deviceID }?.firstUsed ?? snapshot.sessions.first?.start ?? report.start))
+                        .disabled(report.start <= (devices.first { $0.id == filterID }?.firstUsed ?? snapshot.sessions.first?.start ?? report.start))
                     Spacer(minLength: 0)
                     Text("\(ArchiveFormat.day(report.start)) – \(endLabel(report))")
                         .font(.subheadline).lineLimit(1).minimumScaleFactor(0.75)

@@ -676,9 +676,10 @@ final class SonyHeadphoneController {
             }
         case 0x57, 0x59:
             if let param = MDRMessage.parseEqParam(frame.payload), frame.payload[1] == 0 {
-                equalizer.receive(param.presetId, steps: param.bandSteps)
+                let nextCurve = equalizer.receive(param.presetId, steps: param.bandSteps)
                 equalizer.inferXM5IfNeeded(model: displayName)
                 if equalizer.pending == nil { eqConfirmation?.cancel() }
+                if let nextCurve { setEqCurve(nextCurve) }
                 appendLog("均衡器预设：\(equalizer.name(for: param.presetId))")
             }
         default:
@@ -697,7 +698,7 @@ final class SonyHeadphoneController {
     private func sendNext() {
         while let packet = transport.begin() {
             if packet.payload.first == 0x58 {
-                guard let id = equalizer.pending, packet.payload[2] == id else {
+                guard let id = equalizer.pending, equalizer.matchesPending(packet.payload) else {
                     transport.discardUnsent()
                     continue
                 }

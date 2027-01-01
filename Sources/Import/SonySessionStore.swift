@@ -109,6 +109,7 @@ struct SonyAccount: Codable, Identifiable, Equatable {
     var accessToken: String
     var refreshToken: String
     var expiresAt: TimeInterval
+    var clientID: String? = nil
 }
 
 /// 多账号会话存储：在 App 内各页面共享，并保存在本机钥匙串中。
@@ -167,7 +168,7 @@ final class SonySessionStore {
 
     /// 登录成功后保存会话。相同账号再次登录会更新令牌并切换到该账号；
     /// 不同账号则新增并共存。`account` 可来自登录页输入框，缺失时回退到 Token 内的账号标识。
-    func signIn(response: SonyTokenResponse, account: String?) {
+    func signIn(response: SonyTokenResponse, account: String?, clientID: String? = nil) {
         let raw = (account ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let identifier = raw.isEmpty
             ? (SonyTokenClaims.accountIdentifier(fromJWT: response.accessToken) ?? "")
@@ -191,6 +192,7 @@ final class SonySessionStore {
                 updated.refreshToken = refresh
             }
             if !label.isEmpty { updated.label = label }
+            if let clientID, !clientID.isEmpty { updated.clientID = clientID }
             updated.expiresAt = expires
             accounts[index] = updated
         } else {
@@ -198,7 +200,7 @@ final class SonySessionStore {
                                         label: label,
                                         accessToken: response.accessToken,
                                         refreshToken: response.refreshToken ?? "",
-                                        expiresAt: expires))
+                                        expiresAt: expires, clientID: clientID))
         }
         activeAccountID = id
         persist()
@@ -267,7 +269,7 @@ final class SonySessionStore {
         defer { if !Task.isCancelled { refreshTasks[current.id] = nil } }
         do {
             try Task.checkCancellation()
-            let response = try await client.refresh(refreshToken: current.refreshToken)
+            let response = try await client.withClientID(current.clientID).refresh(refreshToken: current.refreshToken)
             try Task.checkCancellation()
             guard let index = accounts.firstIndex(where: { $0.id == current.id }),
                   accounts[index].accessToken == current.accessToken else {

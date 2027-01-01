@@ -20,7 +20,7 @@ struct SonyAccountManagerView: View {
             } header: {
                 Text("已登录账号")
             } footer: {
-                Text("可同时保存多个 Sony 账号；点一下即可切换，「云端备份同步」会读取当前账号的云端备份。左滑可单独退出某个账号。")
+                Text("点按账号即可切换。开启自动同步后，切换会检查该账号待上传的记录。左滑可单独退出。")
             }
 
             Section {
@@ -32,7 +32,7 @@ struct SonyAccountManagerView: View {
             } header: {
                 Text("登录入口")
             } footer: {
-                Text("新登录的账号会保留在列表中，不会顶掉已有账号；同一账号重复登录只会更新令牌。")
+                Text("登录其他账号会保留已有账号。再次登录同一账号会更新授权。")
             }
 
             if session.isSignedIn {
@@ -55,8 +55,8 @@ struct SonyAccountManagerView: View {
         .navigationTitle("Sony 账号")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showLogin) {
-            SonyLoginSheet { response, account in
-                session.signIn(response: response, account: account)
+            SonyLoginSheet { response, account, clientID in
+                session.signIn(response: response, account: account, clientID: clientID)
             }
         }
         .confirmationDialog(

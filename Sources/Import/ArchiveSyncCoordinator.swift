@@ -97,6 +97,7 @@ final class ArchiveSyncCoordinator {
     private(set) var messageOwner: String?
     private(set) var hasError = false
     private var needsPass = false
+    @ObservationIgnored private var deferredContainer: ModelContainer?
     var busy: Bool { isRunning || manualUpload }
 
     static let enabledKey = "archive.syncOnLaunch"
@@ -123,16 +124,23 @@ final class ArchiveSyncCoordinator {
         return true
     }
 
-    func endManualUpload() { manualUpload = false }
+    func endManualUpload() {
+        manualUpload = false
+        if let container = deferredContainer {
+            deferredContainer = nil
+            Task { await self.sync(in: ModelContext(container)) }
+        }
+    }
 
-    func claim(keys: Set<ArchiveOwnershipGroup.Key>, accountID: String, in context: ModelContext) throws {
+    func claim(recordIDs: Set<UUID>, accountID: String, in context: ModelContext) throws {
         try check(accountID, automatic: false)
-        guard !keys.isEmpty else { return }
+        guard !recordIDs.isEmpty else { return }
+        guard !busy else { throw ArchiveSyncError.changed }
         let work = ModelContext(context.container)
         let rows = try work.fetch(FetchDescriptor<ArchiveRecord>(predicate: #Predicate { $0.syncOwnerID == nil }))
-        for row in rows {
-            if let key = ArchiveOwnershipGroup.key(row), keys.contains(key) { row.syncOwnerID = accountID }
-        }
+            .filter { recordIDs.contains($0.id) && ArchiveOwnershipGroup.key($0) != nil }
+        guard rows.count == recordIDs.count else { throw ArchiveSyncError.changed }
+        for row in rows { row.syncOwnerID = accountID }
         try work.save()
     }
 
@@ -144,7 +152,10 @@ final class ArchiveSyncCoordinator {
     /// 启动、导入和手动操作统一入口。没有待处理记录时不请求网络。
     func sync(in context: ModelContext, automatic: Bool = true) async {
         guard !automatic || enabled, session.isSignedIn else { return }
-        guard !manualUpload else { return }
+        guard !manualUpload else {
+            if automatic { deferredContainer = context.container }
+            return
+        }
         if isRunning {
             needsPass = true
             return

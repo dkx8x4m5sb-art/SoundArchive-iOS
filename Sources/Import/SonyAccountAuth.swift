@@ -115,6 +115,14 @@ struct SonyOAuthClient: Sendable {
         self.session = session
     }
 
+    /// 续期使用登录时的客户端标识。沿用会话及其他配置，包括测试的本机网络桩。
+    func withClientID(_ value: String?) -> SonyOAuthClient {
+        guard let value, !value.isEmpty, value != config.clientID else { return self }
+        let local = SonyAuthConfig(authBaseURL: config.authBaseURL, clientID: value,
+                                   redirectURI: config.redirectURI, scope: config.scope, country: config.country)
+        return SonyOAuthClient(config: local, session: session)
+    }
+
     func makeAuthorizationURL(pkce: SonyPKCE) throws -> URL {
         guard !config.clientID.isEmpty else { throw SonyOAuthError.missingClientID }
         let claims = #"{"id_token":{"idp_identifier":null},"userinfo":{"idp_identifier":null}}"#

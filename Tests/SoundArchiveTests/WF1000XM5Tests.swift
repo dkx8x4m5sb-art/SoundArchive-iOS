@@ -109,6 +109,37 @@ final class WF1000XM5Tests: XCTestCase {
         XCTAssertFalse(eq.requestCurve(.flat))
     }
 
+    func testQuickEditsCoalesceOnlyAfterMatchingEarphoneReply() throws {
+        var eq = HeadphoneEqualizer()
+        let ids: [UInt8] = [0, 16, 17, 18, 19, 20, 21, 22, 23, 160, 161, 162]
+        let reply: [UInt8] = [0x51, 0, 6, 21, 12] + ids.flatMap { [$0, UInt8(0)] }
+        let capability = try XCTUnwrap(MDRMessage.parseEqCapability(reply))
+        eq.configure(bands: capability.band, steps: capability.step, presets: capability.presets)
+        eq.updateAvailability(true)
+        eq.receive(0, steps: EqualizerCurve.flat.steps)
+        var first = EqualizerCurve()
+        first.setGroup(0, to: 3)
+        var middle = first
+        middle.setBand(4, to: 2)
+        var last = middle
+        last.setBand(5, to: -1)
+        XCTAssertTrue(eq.requestCurve(first))
+        XCTAssertFalse(eq.requestCurve(middle))
+        XCTAssertFalse(eq.requestCurve(last))
+        XCTAssertTrue(eq.matchesPending(MDRMessage.setCustomEqualizer(first)))
+        XCTAssertFalse(eq.matchesPending(MDRMessage.setCustomEqualizer(last)))
+        XCTAssertNil(eq.receive(0xA0, steps: EqualizerCurve.flat.steps))
+        XCTAssertEqual(eq.displayedCurve, last)
+        XCTAssertEqual(eq.receive(0xA0, steps: first.steps), last)
+        XCTAssertTrue(eq.requestCurve(last))
+        XCTAssertFalse(eq.requestCurve(middle))
+        eq.expireRequest()
+        XCTAssertNil(eq.queuedCurve)
+        XCTAssertEqual(eq.displayedCurve, first)
+        XCTAssertNil(eq.receive(0xA0, steps: last.steps))
+        XCTAssertEqual(eq.displayedCurve, last)
+    }
+
     func testOneCommandInFlightAndBoundedRetries() throws {
         var link = MDRTransport()
         link.append(MDRMessage.getEqCapability)

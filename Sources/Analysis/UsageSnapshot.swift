@@ -60,7 +60,7 @@ extension UsageAnalytics {
             switch kind {
             case .minutes: return ArchiveFormat.minutes(totalValue)
             case .rawCounter: return ArchiveFormat.compact(totalValue) + " 原始计数"
-            case .days: return "\(recordCount) 天"
+            case .days: return "\(Int(totalValue)) 天"
             }
         }
 
@@ -71,7 +71,7 @@ extension UsageAnalytics {
                 return "平均每次 \(ArchiveFormat.minutes(avg))"
             case "accumulated_view_time": return "计数单位未经确认，不计入使用时长"
             case "accumulated_sound_pressure": return "非分贝值，仅用于相对比较"
-            case "usage_day": return "按设备与日期去重"
+            case "usage_day": return "同一自然日使用多台设备只计一天"
             case "asc_duration": return "按分钟换算"
             default: return ""
             }
@@ -104,6 +104,7 @@ extension UsageAnalytics {
         let sessionCount: Int
         let activeDays: Int
         let lastUsed: Date?
+        let lastWeek: [DailyPoint]
     }
 
     struct Snapshot: Sendable {
@@ -114,20 +115,26 @@ extension UsageAnalytics {
         let sessions: [Session]
         let summaries: [DeviceSummary]
         let metrics: [MetricSnapshot]
-        let daily30: [DailyPoint]
         let monthly: [MonthlyPoint]
         let weekday: [WeekdayPoint]
     }
 
     // MARK: - 值类型会话
 
+    /// 本机和云端，以同一设备、毫秒级起止时间作为一次使用。短时佩戴也应保留。
+    private static func durationKey(_ record: RecordValue) -> String? {
+        guard record.value.isFinite, record.value > 0, record.value <= 60 * 24 * 366,
+              record.timestamp > .distantPast, record.timestamp < .distantFuture else { return nil }
+        let start = record.timestamp.timeIntervalSince1970 * 1000
+        let end = start + record.value * 60000
+        return "\(record.deviceID)|\(Int64(start.rounded()))|\(Int64(end.rounded()))"
+    }
+
     static func sessions(fromValues records: [RecordValue]) -> [Session] {
         var seen = Set<String>()
         var result: [Session] = []
-        for record in records where record.metric == "duration" && record.value > 0 && record.value <= 60 * 24 * 366 && record.timestamp > .distantPast {
-            let minuteKey = Int((record.timestamp.timeIntervalSince1970 / 60).rounded())
-            let key = "\(record.deviceID)|\(minuteKey)|\(Int(record.value.rounded()))"
-            guard seen.insert(key).inserted else { continue }
+        for record in records where record.metric == "duration" {
+            guard let key = durationKey(record), seen.insert(key).inserted else { continue }
             result.append(Session(id: key, deviceID: record.deviceID,
                                   deviceName: record.deviceName,
                                   start: record.timestamp, minutes: record.value))
@@ -240,8 +247,7 @@ extension UsageAnalytics {
         for record in records where record.timestamp > .distantPast && record.value.isFinite && record.value >= 0 {
             switch record.metric {
             case "duration":
-                guard record.value > 0 && record.value <= 60 * 24 * 366 else { continue }
-                let key = "\(record.deviceID)|\(Int((record.timestamp.timeIntervalSince1970 / 60).rounded()))|\(Int(record.value.rounded()))"
+                guard let key = durationKey(record) else { continue }
                 if durationSeen.insert(key).inserted { duration.append(record) }
             case "accumulated_view_time":
                 let key = "\(record.deviceID)|\(record.timestamp.timeIntervalSince1970)|\(record.value)"
@@ -280,7 +286,7 @@ extension UsageAnalytics {
         if !days.isEmpty {
             let list = sorted(days)
             result.append(MetricSnapshot(id: "usage_day", title: "每日使用记录", symbol: "calendar", kind: .days,
-                                         records: list, totalValue: Double(list.count), recordCount: list.count))
+                                         records: list, totalValue: Double(Set(list.map { calendar.startOfDay(for: $0.timestamp) }).count), recordCount: list.count))
         }
         if !asc.isEmpty {
             let list = sorted(asc)
@@ -315,7 +321,6 @@ extension UsageAnalytics {
             sessions: allSessions,
             summaries: summaries,
             metrics: metrics,
-            daily30: dailyMinutes(allSessions, days: 30),
             monthly: monthlyMinutes(allSessions),
             weekday: weekdayMinutes(allSessions)
         )
@@ -328,7 +333,8 @@ extension UsageAnalytics {
             totalMinutes: allSessions.reduce(0) { $0 + $1.minutes },
             sessionCount: allSessions.count,
             activeDays: activeDayCount(valid, allSessions),
-            lastUsed: allSessions.last?.start
+            lastUsed: allSessions.last?.start,
+            lastWeek: dailyMinutes(allSessions, days: 7)
         )
     }
 }

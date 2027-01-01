@@ -123,7 +123,7 @@ struct EqualizerEditor: View {
     private var eq: HeadphoneEqualizer { controller.equalizer }
     private var writable: Bool {
         controller.state.isConnected && sessionID == controller.sessionID &&
-            eq.available != false && eq.supportsCustom && eq.pending == nil
+            eq.available != false && eq.supportsCustom && (eq.pending == nil || eq.pendingCurve != nil)
     }
 
     var body: some View {
@@ -161,7 +161,7 @@ struct EqualizerEditor: View {
                                     ForEach(0..<3, id: \.self) { index in
                                         ToneSlider(label: EqualizerCurve.groups[index],
                                                    value: binding(index, group: true),
-                                                   onEditingChanged: didEdit)
+                                                   onEditingChanged: { value in didEdit(value) })
                                     }
                                 }
                                 .padding(.horizontal, 6)
@@ -182,7 +182,7 @@ struct EqualizerEditor: View {
                         } else {
                             Text(fine ? "向右拖动增强该频段。重低音对应 Clear Bass。"
                                       : "向上拖动增强，向下拖动减弱。每个滑杆同时调节相邻的两个频段。")
-                            Text("松手后写入耳机的自定义预设。重置会将全部频段调至 0。")
+                            Text("松手后写入耳机的自定义预设。连续调节时会保留最后一次设置。重置会将全部频段调至 0。")
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -202,7 +202,7 @@ struct EqualizerEditor: View {
             if sessionID == nil { sessionID = controller.sessionID }
             restore()
         }
-        .onChange(of: eq.curve) { _, _ in restore() }
+        .onChange(of: eq.displayedCurve) { _, _ in restore() }
         .onChange(of: eq.pending) { _, _ in restore() }
     }
 
@@ -219,9 +219,16 @@ struct EqualizerEditor: View {
                             .foregroundStyle(.secondary)
                     }
                     .font(.subheadline.weight(.medium))
-                    Slider(value: binding(index, group: false), in: -10...10, step: 1, onEditingChanged: didEdit)
+                    Slider(value: binding(index, group: false), in: -10...10, step: 1, onEditingChanged: { value in didEdit(value) })
                         .accessibilityLabel(name)
                         .accessibilityValue(signedGain(draft.gains[index]))
+                        .accessibilityAdjustableAction { direction in
+                            guard writable else { return }
+                            if direction == .increment { draft.setBand(index, to: draft.gains[index] + 1) }
+                            else if direction == .decrement { draft.setBand(index, to: draft.gains[index] - 1) }
+                            else { return }
+                            apply()
+                        }
                 }
             }
         }
@@ -248,14 +255,14 @@ struct EqualizerEditor: View {
 
     private func restore() {
         guard !editing else { return }
-        draft = eq.pendingCurve ?? eq.curve ?? .flat
+        draft = eq.displayedCurve ?? .flat
     }
 }
 
 private func signedGain(_ value: Int) -> String { value > 0 ? "+\(value)" : "\(value)" }
 
 /// 原生 Slider 保留系统滑块的手势、辅助功能和步进反馈。
-private struct ToneSlider: View {
+struct ToneSlider: View {
     let label: String
     @Binding var value: Double
     var onEditingChanged: (Bool) -> Void
@@ -281,6 +288,12 @@ private struct ToneSlider: View {
                     .frame(width: 48, height: 214)
                     .accessibilityLabel(label)
                     .accessibilityValue(signedGain(Int(value)))
+                    .accessibilityAdjustableAction { direction in
+                        if direction == .increment { value = min(10, value + 1) }
+                        else if direction == .decrement { value = max(-10, value - 1) }
+                        else { return }
+                        onEditingChanged(false)
+                    }
             }
             Text(label).font(.subheadline.weight(.medium))
         }.frame(maxWidth: .infinity)

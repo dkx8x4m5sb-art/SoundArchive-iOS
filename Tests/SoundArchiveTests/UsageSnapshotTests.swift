@@ -126,4 +126,19 @@ final class UsageSnapshotTests: XCTestCase {
         XCTAssertFalse(metric.headline.contains("分钟"))
         XCTAssertEqual(snapshot.summaries.first { $0.id == "A" }?.viewCount, 68)
     }
+
+    func testSeparateShortSessionsInOneMinuteAndArchiveDates() throws {
+        let events = values([record(0, "duration", 0.1), record(0, "duration", 0.1),
+                             record(0.25, "duration", 0.1), record(0, "usage_day", 1),
+                             record(0, "usage_day", 1, device: "B")])
+        let snapshot = UsageAnalytics.buildSnapshot(records: events, devices: [])
+        XCTAssertEqual(snapshot.totalSessions, 2)
+        XCTAssertEqual(snapshot.metrics.first { $0.id == "duration" }?.recordCount, 2)
+        XCTAssertEqual(snapshot.metrics.first { $0.id == "usage_day" }?.headline, "1 天")
+        let summary = UsageAnalytics.buildOverallTotals(records: events, devices: [])
+        XCTAssertEqual(summary.lastWeek.count, 7)
+        let last = try XCTUnwrap(summary.lastWeek.last)
+        XCTAssertEqual(last.minutes, 0.2, accuracy: 0.0001)
+        XCTAssertTrue(Calendar.current.isDate(last.id, inSameDayAs: base))
+    }
 }

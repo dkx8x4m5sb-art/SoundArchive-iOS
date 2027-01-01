@@ -39,6 +39,18 @@ final class ArchiveImporterTests: XCTestCase {
         return all.filter { $0.source.hasSuffix(sourceSuffix) }
     }
 
+    func testBackgroundDocumentImportPinsOriginalOwnerAndDeduplicates() async throws {
+        let zip = try FixtureBuilder.makeBackupArchive()
+        defer { try? FileManager.default.removeItem(at: zip) }
+        let first = try await ArchiveImportWorker.shared.importDocument(zip, container: container, ownerID: "A")
+        let repeatImport = try await ArchiveImportWorker.shared.importDocument(zip, container: container, ownerID: "B")
+        XCTAssertEqual(first.inserted, 9)
+        XCTAssertEqual(repeatImport.duplicates, 9)
+        let local = try context.fetch(FetchDescriptor<ArchiveRecord>())
+        XCTAssertEqual(local.count, 9)
+        XCTAssertTrue(local.allSatisfy { $0.syncOwnerID == "A" })
+    }
+
     // MARK: - 基本导入
 
     /// 合成备份应被完整识别并导入。

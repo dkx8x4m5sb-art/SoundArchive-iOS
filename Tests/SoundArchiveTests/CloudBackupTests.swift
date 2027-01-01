@@ -70,6 +70,10 @@ final class CloudBackupTests: XCTestCase {
     func testParseMediasRejectsMalformedPayload() {
         XCTAssertThrowsError(try SonyCloudBackupClient.parseMedias(Data("not json".utf8)))
         XCTAssertThrowsError(try SonyCloudBackupClient.parseMedias(Data("{}".utf8)))
+        for raw in [#"{"medias":[{}]}"#, #"{"medias":[{"media_data_key":" "}]}"#,
+                    #"{"medias":[{"media_data_key":"yh_backup_file"},{"media_data_key":"yh_backup_file"}]}"#] {
+            XCTAssertThrowsError(try SonyCloudBackupClient.parseMedias(Data(raw.utf8)))
+        }
     }
 
     func testParseDownloadURLRequiresHTTPS() throws {

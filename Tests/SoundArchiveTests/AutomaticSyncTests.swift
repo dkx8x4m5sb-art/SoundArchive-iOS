@@ -127,16 +127,56 @@ final class AutomaticSyncTests: XCTestCase {
         let local = try rows()
         let groups = ArchiveOwnershipGroup.unassigned(local, devices: [])
         let keys = Set(groups.filter { $0.id.domain == .usage }.map(\.id))
+        let ids = Set(local.compactMap { row -> UUID? in
+            guard let key = ArchiveOwnershipGroup.key(row), keys.contains(key) else { return nil }
+            return row.id
+        })
         XCTAssertEqual(groups.reduce(0) { $0 + $1.count }, 9)
         let owner = try XCTUnwrap(store.currentAccount?.id)
         signIn("B")
-        XCTAssertThrowsError(try sync.claim(keys: keys, accountID: owner, in: context))
+        XCTAssertThrowsError(try sync.claim(recordIDs: ids, accountID: owner, in: context))
         store.switchTo(owner)
-        try sync.claim(keys: keys, accountID: owner, in: context)
+        try sync.claim(recordIDs: ids, accountID: owner, in: context)
         await sync.sync(in: context, automatic: false)
         XCTAssertFalse(sync.hasError, sync.message)
         XCTAssertEqual(try rows().filter { $0.syncOwnerID == owner && $0.cloudSyncedAt != nil }.count, 2)
         XCTAssertEqual(try rows().filter { $0.syncOwnerID == nil }.count, 8)
+    }
+
+    func testReimportDoesNotClaimLegacyRowsOrExpandTheConfirmedSelection() async throws {
+        let owner = try XCTUnwrap(store.currentAccount?.id)
+        try loadArchive(owner: nil)
+        let zip = try FixtureBuilder.makeBackupArchive()
+        defer { try? FileManager.default.removeItem(at: zip) }
+        let report = try ArchiveImporter().importZIP(zip, into: context, ownerID: owner)
+        XCTAssertEqual(report.inserted, 0)
+        XCTAssertTrue(try rows().allSatisfy { $0.syncOwnerID == nil })
+        await sync.sync(in: context)
+        let reads = await remote.reads
+        XCTAssertEqual(reads, 0)
+        let confirmed = Set(try rows().filter { $0.backupDomain == .usage }.map(\.id))
+        XCTAssertThrowsError(try sync.claim(recordIDs: confirmed.union([UUID()]), accountID: owner, in: context))
+        XCTAssertTrue(try rows().allSatisfy { $0.syncOwnerID == nil })
+        // 确认框打开后同设备又出现一条记录，不应扩大已确认的范围。
+        let additional = ArchiveRecord(timestamp: .now, category: "使用记录", metric: "duration",
+                                       source: "your_headphones.db/yh_use_time", dedupKey: "new-after-dialog")
+        context.insert(additional)
+        try context.save()
+        try sync.claim(recordIDs: confirmed, accountID: owner, in: context)
+        XCTAssertNil(try rows().first { $0.dedupKey == "new-after-dialog" }?.syncOwnerID)
+        XCTAssertEqual(try rows().filter { $0.syncOwnerID == owner }.count, confirmed.count)
+    }
+
+    func testFirstUploadNeverUsesSchemaFromAnotherAccount() async throws {
+        let owner = try XCTUnwrap(store.currentAccount?.id)
+        try loadArchive(owner: owner)
+        for item in try context.fetch(FetchDescriptor<ImportSession>()) { item.schemaOwnerID = "unrelated" }
+        try context.save()
+        await sync.sync(in: context)
+        let writes = await remote.writes
+        XCTAssertTrue(sync.hasError)
+        XCTAssertEqual(writes, 0)
+        XCTAssertTrue(try rows().allSatisfy { $0.cloudSyncedAt == nil })
     }
 
     func testAccountSwitchAndDisabledSettingPreventWrites() async throws {
@@ -191,6 +231,27 @@ final class AutomaticSyncTests: XCTestCase {
         let files = try FileManager.default.contentsOfDirectory(at: folder.appendingPathComponent(owner), includingPropertiesForKeys: nil)
         XCTAssertEqual(files.count, 1)
         XCTAssertEqual(try Data(contentsOf: XCTUnwrap(files.first)), old)
+    }
+
+    func testSQLiteConflictCannotReplaceAnExistingRow() throws {
+        let file = folder.appendingPathComponent("conflict.sqlite")
+        try FixtureBuilder.makeDatabase(at: file, statements: [
+            "CREATE TABLE yh_device (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE ON CONFLICT REPLACE, extra BLOB)",
+            "INSERT INTO yh_device (name, extra) VALUES ('A', X'0001FF')"
+        ])
+        let original = try Data(contentsOf: file)
+        let match = LocalBackupRow(table: "yh_device", json: #"{"id":99,"name":"A","extra":"AAH/"}"#)
+        let same = try SonyArchiveMerge.prepare(domain: .usage, cloud: original, template: nil, rows: [match])
+        XCTAssertEqual(same.added, 0)
+        XCTAssertEqual(same.data, original)
+        let conflict = LocalBackupRow(table: "yh_device", json: #"{"id":99,"name":"A","extra":"AAE="}"#)
+        XCTAssertThrowsError(try SonyArchiveMerge.prepare(domain: .usage, cloud: original, template: nil, rows: [conflict]))
+        let additional = LocalBackupRow(table: "yh_device", json: #"{"id":1,"name":"B","extra":"AAE="}"#)
+        let updated = try SonyArchiveMerge.prepare(domain: .usage, cloud: original, template: nil, rows: [match, additional])
+        XCTAssertEqual(updated.added, 1)
+        let repeated = try SonyArchiveMerge.prepare(domain: .usage, cloud: updated.data, template: nil, rows: [match, additional])
+        XCTAssertEqual(repeated.added, 0)
+        XCTAssertEqual(repeated.data, updated.data)
     }
 
     func testRejectsWrongSchemaUnsupportedKeysAndLegacyFormats() throws {

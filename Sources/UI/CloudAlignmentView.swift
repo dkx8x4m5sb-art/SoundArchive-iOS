@@ -84,8 +84,8 @@ struct CloudAlignmentView: View {
                         Label("登录 Sony 账号", systemImage: "person.crop.circle.badge.checkmark")
                     }
                     .sheet(isPresented: $showLogin) {
-                        SonyLoginSheet { response, account in
-                            session.signIn(response: response, account: account)
+                        SonyLoginSheet { response, account, clientID in
+                            session.signIn(response: response, account: account, clientID: clientID)
                         }
                     }
                 }

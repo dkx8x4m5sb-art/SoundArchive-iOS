@@ -107,8 +107,8 @@ struct SonyCloudProbeView: View {
             Button("确定", role: .cancel) { errorMessage = nil }
         } message: { Text(errorMessage ?? "") }
         .sheet(isPresented: $showSonyLogin) {
-            SonyLoginSheet { response, account in
-                session.signIn(response: response, account: account)
+            SonyLoginSheet { response, account, clientID in
+                session.signIn(response: response, account: account, clientID: clientID)
                 accessToken = response.accessToken
                 showTokenFields = true
                 let label = session.accountLabel.isEmpty ? "Sony 账号" : session.accountLabel

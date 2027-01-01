@@ -28,8 +28,6 @@ final class DevicePresentationTests: XCTestCase {
             sample.name = silver ? "单耳 · 银色" : "双耳 · 黑色"
             sample.lifetime = .keepAlways
             add(sample)
-            let data = try XCTUnwrap(image.jpegData(compressionQuality: 0.84))
-            print("XM5_RENDER_\(silver ? 1 : 0) " + data.base64EncodedString())
         }
     }
 }

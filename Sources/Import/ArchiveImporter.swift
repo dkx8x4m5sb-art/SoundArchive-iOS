@@ -3,19 +3,38 @@ import SwiftData
 import ZIPFoundation
 import CryptoKit
 
-struct ImportReport {
+struct ImportReport: Sendable {
     var inserted = 0
     var duplicates = 0
     var warnings: [String] = []
     var discoveredFiles: [String] = []
 }
 
-@MainActor
+/// 串行处理从文档选择器导入的 ZIP。只把值类型报告带回界面，不跨线程传递 SwiftData 模型。
+actor ArchiveImportWorker {
+    static let shared = ArchiveImportWorker()
+
+    func importDocument(_ url: URL, container: ModelContainer, ownerID: String?) throws -> ImportReport {
+        let local = try PickedFile.materialize(url)
+        defer { try? FileManager.default.removeItem(at: local) }
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        return try ArchiveImporter().importZIP(local, into: context, ownerID: ownerID)
+    }
+}
+
 final class ArchiveImporter {
     private var importingOwnerID: String?
+    private var insertedKeys = Set<String>()
+    private var importingZIP = false
     func importZIP(_ sourceURL: URL, into context: ModelContext, ownerID: String? = nil) throws -> ImportReport {
         importingOwnerID = ownerID
-        defer { importingOwnerID = nil }
+        importingZIP = true
+        defer {
+            importingOwnerID = nil
+            importingZIP = false
+            insertedKeys.removeAll()
+        }
         let access = sourceURL.startAccessingSecurityScopedResource()
         defer { if access { sourceURL.stopAccessingSecurityScopedResource() } }
 
@@ -28,7 +47,7 @@ final class ArchiveImporter {
         for entry in archive {
             // Reject absolute paths and traversal components before extraction.
             let components = entry.path.split(separator: "/")
-            guard !entry.path.hasPrefix("/"),
+            guard entry.type != .symlink, !entry.path.hasPrefix("/"),
                   !components.contains(".."),
                   !entry.path.contains("\\") else {
                 continue
@@ -90,11 +109,12 @@ final class ArchiveImporter {
     /// 解析单个 SQLite 数据库的全部表并写入档案。本地 ZIP 导入与云端 SQLite 备份导入共用。
     func ingestSQLite(url: URL, label: String, into context: ModelContext,
                       report: inout ImportReport) throws {
+        defer { if !importingZIP { insertedKeys.removeAll() } }
         let reader = try SQLiteReader(url: url)
         defer { reader.close() }
         for table in reader.tables() {
             let safeTable = table.replacingOccurrences(of: "\"", with: "\"\"")
-            let rows = reader.query("SELECT * FROM \"\(safeTable)\"")
+            let rows = try reader.checkedQuery("SELECT * FROM \"\(safeTable)\"")
             for row in rows {
                 try ingest(row: row, table: table, filename: label,
                            context: context, report: &report)
@@ -193,6 +213,7 @@ final class ArchiveImporter {
                               value: Double, unit: String, date: Date, deviceID: String,
                               deviceName: String, digest: String, sourceFile: String,
                               context: ModelContext, report: inout ImportReport) throws {
+        guard insertedKeys.insert(digest).inserted else { report.duplicates += 1; return }
         let descriptor = FetchDescriptor<ArchiveRecord>(predicate: #Predicate { $0.dedupKey == digest })
         if try context.fetchCount(descriptor) > 0 { report.duplicates += 1; return }
         let record = ArchiveRecord(timestamp: date, deviceID: deviceID, deviceName: deviceName,

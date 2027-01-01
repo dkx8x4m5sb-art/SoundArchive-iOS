@@ -97,18 +97,19 @@ struct SonyLoginWebView: UIViewRepresentable {
 
 /// Sony 账号登录面板：走 Sound Connect 同款 OAuth2 授权码 + PKCE 流程。
 struct SonyLoginSheet: View {
-    let onSuccess: (SonyTokenResponse, String?) -> Void
+    let onSuccess: (SonyTokenResponse, String?, String) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var pkce = SonyPKCE()
     @State private var manualClientID = ""
+    @State private var enteredClientID = ""
     @State private var isExchanging = false
     @State private var errorMessage: String?
     @State private var capturedAccount: String?
 
     private let config = SonyAuthConfig.cn()
 
-    /// Info.plist 未配置时，允许在当前会话手动粘贴 client_id（仅内存，不落盘）。
+    /// 完成登录后，授权客户端标识随该账号保存在本机钥匙串，以便重启后续期。
     private var effectiveConfig: SonyAuthConfig {
         let trimmed = manualClientID.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? config : SonyAuthConfig.cn(clientID: trimmed)
@@ -138,17 +139,22 @@ struct SonyLoginSheet: View {
     @ViewBuilder
     private var content: some View {
         if effectiveConfig.clientID.isEmpty {
-            VStack(spacing: 14) {
-                ContentUnavailableView(
-                    "缺少 SonyAuthClientID",
-                    systemImage: "key.slash",
-                    description: Text("需要 Sound Connect 的 OAuth client_id 才能发起登录。可在此粘贴一次，或写入 project.yml 的 info.properties.SonyAuthClientID 后重新构建。")
-                )
-                TextField("粘贴 client_id（仅保存在当前会话内存）", text: $manualClientID)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .textFieldStyle(.roundedBorder)
-                    .padding(.horizontal, 24)
+            Form {
+                Section {
+                    TextField("OAuth 客户端标识", text: $enteredClientID)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.continue)
+                        .onSubmit { useClientID() }
+                } header: {
+                    Text("Sony 授权配置")
+                } footer: {
+                    Text("此版本未预置客户端标识。请输入已获授权的 client_id。登录成功后，标识会随此账号保存在本机钥匙串，用于自动续期。")
+                }
+                Section {
+                    Button("继续登录") { useClientID() }
+                        .disabled(enteredClientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
             }
         } else if let authorizeURL = try? SonyOAuthClient(config: effectiveConfig).makeAuthorizationURL(pkce: pkce) {
             SonyLoginWebView(url: authorizeURL, redirectScheme: effectiveConfig.redirectScheme) { callbackURL, account in
@@ -168,6 +174,11 @@ struct SonyLoginSheet: View {
         } else {
             ContentUnavailableView("无法生成授权地址", systemImage: "exclamationmark.triangle")
         }
+    }
+
+    private func useClientID() {
+        let value = enteredClientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !value.isEmpty { manualClientID = value }
     }
 
     @MainActor
@@ -191,7 +202,7 @@ struct SonyLoginSheet: View {
         Task {
             do {
                 let token = try await SonyOAuthClient(config: effectiveConfig).exchange(code: code, verifier: pkce.verifier)
-                onSuccess(token, capturedAccount)
+                onSuccess(token, capturedAccount, effectiveConfig.clientID)
                 dismiss()
             } catch {
                 isExchanging = false
