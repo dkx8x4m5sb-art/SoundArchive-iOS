@@ -7,6 +7,7 @@ import Synchronization
 struct HeadPose: Equatable, Sendable {
     var yaw: Double = 0
     var pitch: Double = 0
+    var roll: Double = 0
 
     static func fromFace(_ transform: simd_float4x4) -> Self {
         let nose = transform.columns.2
@@ -22,19 +23,24 @@ struct HeadPose: Equatable, Sendable {
     }
 
     func relative(to origin: Self) -> Self {
-        Self(yaw: Self.wrap(yaw - origin.yaw), pitch: max(-85, min(85, pitch - origin.pitch)))
+        Self(yaw: Self.wrap(yaw - origin.yaw), pitch: max(-85, min(85, pitch - origin.pitch)), roll: Self.wrap(roll - origin.roll))
     }
 
     func smoothed(toward next: Self, interval: Double) -> Self {
         let amount = 1 - exp(-max(0, interval) / 0.035)
         return Self(yaw: Self.wrap(yaw + Self.wrap(next.yaw - yaw) * amount),
-                    pitch: pitch + (next.pitch - pitch) * amount)
+                    pitch: pitch + (next.pitch - pitch) * amount, roll: Self.wrap(roll + Self.wrap(next.roll - roll) * amount))
     }
 
-    func position(azimuth: Double) -> AVAudio3DPoint {
+    func position(azimuth: Double, elevation: Double = 0) -> AVAudio3DPoint {
         let a = (azimuth - yaw) * .pi / 180
         let p = pitch * .pi / 180
-        return AVAudio3DPoint(x: Float(sin(a)), y: Float(-cos(a) * sin(p)), z: Float(-cos(a) * cos(p)))
+        let e = elevation * .pi / 180
+        let r = roll * .pi / 180
+        let x = sin(a) * cos(e)
+        let y = sin(e) * cos(p) - cos(a) * cos(e) * sin(p)
+        let z = -cos(a) * cos(e) * cos(p) - sin(e) * sin(p)
+        return AVAudio3DPoint(x: Float(x*cos(r) - y*sin(r)), y: Float(x*sin(r) + y*cos(r)), z: Float(z))
     }
 }
 
@@ -132,78 +138,48 @@ private final class BinauralSource: @unchecked Sendable {
     private var gain: Float = 0
     private var wet: Float = 0
     private var cursor = 0
-    private var side: Float = 0
-    private var rear: Float = 0
-    private var height: Float = 0
-    private var low: Float = 0
+    private let filter: EarFilter
+    private let size = Atomic<UInt32>(Float(1).bitPattern)
 
-    init(buffer: AVAudioPCMBuffer, gain: Float) {
+    init(buffer: AVAudioPCMBuffer, gain: Float, bank: KEMAR) {
         samples = buffer
         self.baseGain = gain
+        filter = EarFilter(bank)
     }
 
-    func aim(_ point: AVAudio3DPoint, level: Float, reflections: Float) {
-        func pack(_ coordinate: Float) -> UInt64 {
-            UInt64((min(1, max(-1, coordinate)) + 1) * 16384)
-        }
+    func aim(_ point: AVAudio3DPoint, level: Float, reflections: Float, roomSize: Float) {
         let volume = UInt64(min(1, max(0, level * baseGain)) * 65535)
-        let position = pack(point.x) | (pack(point.z) << 16) | (pack(point.y) << 32)
-        target.store(position | (volume << 48), ordering: .relaxed)
+        target.store(UInt64(KEMAR.direction(point)) | (volume << 48), ordering: .relaxed)
         room.store(reflections.bitPattern, ordering: .relaxed)
+        size.store(roomSize.bitPattern, ordering: .relaxed)
     }
 
     func mix(into left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>,
              count: Int, initialize: Bool) {
         let bits = target.load(ordering: .relaxed)
-        let x = Float(bits & 65535) / 16384 - 1
-        let back = (Float((bits >> 16) & 65535) / 16384) * 0.5
-        let up = Float((bits >> 32) & 65535) / 16384 - 1
         let rate = Float(samples.format.sampleRate)
         let length = Int(samples.frameLength)
         let data = samples.floatChannelData![0]
         let slew = 1 / (rate * 0.008)
-        let filter = 1 - expf(-2 * .pi * 1650 / rate)
-        let maxDelay = rate * 0.00065
         let targetGain = Float(bits >> 48) / 65535
         let targetWet = Float(bitPattern: room.load(ordering: .relaxed))
-        // 不对两耳使用相同延时。反射滞后直达声 13–31 ms，保留清晰的中置定位。
-        let a = Int(rate * 0.013) % length
-        let b = Int(rate * 0.021) % length
-        let c = Int(rate * 0.031) % length
-        for i in 0..<count {
+        let delay = rate * Float(bitPattern: size.load(ordering: .relaxed))
+        let a = Int(delay * 0.013) % length
+        let b = Int(delay * 0.021) % length
+        let c = Int(delay * 0.031) % length
+        let d = Int(delay * 0.051) % length
+        filter.render(data, length: length, cursor: cursor, count: count, direction: Int(bits & 65535),
+                      left: left, right: right, initialize: initialize) { j in
             gain += (targetGain - gain) * slew
             wet += (targetWet - wet) * slew
-            side += (x - side) * slew
-            rear += (back - rear) * slew
-            height += (up - height) * slew
-            // 远耳最多迟到约 650 微秒。插值消除转头时整采样跳变产生的杂音。
-            let delay = abs(side) * maxDelay
-            let whole = Int(delay)
-            let fraction = delay - Float(whole)
-            let t = (cursor + length - whole % length) % length
-            let previous = t == 0 ? length - 1 : t - 1
-            let near = data[cursor]
-            let far = data[t] + fraction * (data[previous] - data[t])
-            low += filter * (far - low)
-            let shadow = abs(side)
-            let muffled = (far + (low - far) * (0.82 * shadow)) * (1 - 0.38 * shadow)
-            // 用短反射和高频衰减近似前后及俯仰差异。
-            let lag = Int(rate * (0.00009 - height * 0.000035))
-            let reflection = data[(cursor + length - lag % length) % length]
-            let ambient = reflection * (0.11 + 0.12 * rear) + low * 0.23 * rear
-            let direct = 0.87 - 0.39 * rear
-            let first = data[(cursor + length - a) % length]
-            let second = data[(cursor + length - b) % length]
-            let late = data[(cursor + length - c) % length] * 0.055
-            let wallL = (first * (0.14 - side * 0.05) + second * 0.04 + late) * wet
-            let wallR = (second * (0.14 + side * 0.05) + first * 0.04 + late) * wet
-            let l = ((side > 0 ? muffled : near) * direct + ambient + wallL) * gain
-            let r = ((side < 0 ? muffled : near) * direct + ambient + wallR) * gain
-            left[i] = initialize ? l : left[i] + l
-            right[i] = initialize ? r : right[i] + r
-            cursor += 1
-            if cursor == length { cursor = 0 }
+            let i = cursor + j + length
+            let early = data[(i-a) % length] * 0.18
+            let second = data[(i-b) % length] * 0.18
+            let tail = data[(i-c) % length] * 0.095
+            let last = data[(i-d) % length] * 0.06
+            return (gain, (early+tail+last)*wet, (second+tail-last)*wet)
         }
+        cursor = (cursor + count) % length
     }
 }
 
@@ -217,10 +193,11 @@ final class SpatialStage {
               let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2) else {
             throw LabError.headphones
         }
+        let bank = try KEMAR(rate: rate)
         split = clip.split
         let voices = clip.channels.enumerated().map { index, buffer in
             let gain: Float = clip.split ? (index < 2 ? 0.56 : 0.29) : (clip.channels.count == 1 ? 0.65 : 0.42)
-            return BinauralSource(buffer: buffer, gain: gain)
+            return BinauralSource(buffer: buffer, gain: gain, bank: bank)
         }
         sources = voices
         // 所有虚拟声源共用渲染时钟，由主混音器适配蓝牙输出采样率。
@@ -249,7 +226,7 @@ final class SpatialStage {
     }
 
     func orient(_ pose: HeadPose, center: Double, width: Double, mix: StageMix = StageMix(),
-                reflections: Float = 0.35, distance: Float = 0) {
+                reflections: Float = 0.35, distance: Float = 0, room: ListeningRoom = .cinema) {
         for (i, source) in sources.enumerated() {
             let normalOffset = sources.count == 1 ? 0 : (i == 0 ? -width / 2 : width / 2)
             let offset = split ? mix.offset(i, width: width) : normalOffset
@@ -257,8 +234,12 @@ final class SpatialStage {
             let volume = part.map { mix.gain($0) } ?? 1
             let depth: Float = part == .band ? 1 : (part == .drums ? 0.8 : 0.52)
             let scale = 1 / (1 + min(0.4, max(-0.2, distance)))
-            source.aim(pose.position(azimuth: center + offset), level: volume * scale,
-                       reflections: reflections * depth / scale)
+            let elevation = part.map { mix.heights[$0.rawValue] } ?? 0
+            let meters = part.map { mix.distances[$0.rawValue] } ?? 1
+            let wet = part.map { mix.sends[$0.rawValue] } ?? 1
+            source.aim(pose.position(azimuth: center + offset, elevation: elevation),
+                       level: volume * scale / sqrtf(meters),
+                       reflections: reflections * depth * wet * sqrtf(meters) / scale, roomSize: room.preset.scale)
         }
     }
 

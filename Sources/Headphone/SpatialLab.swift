@@ -22,6 +22,9 @@ final class SpatialLab {
     var reverse = false { didSet { render() } }
     var fixed = true { didSet { render() } }
     var reflections: Float = 0.45 { didSet { render() } }
+    var room = ListeningRoom.cinema {
+        didSet { width = room.preset.width; reflections = room.preset.wet; render() }
+    }
     var mix = StageMix() { didSet { render() } }
     var volume: Float = 0.45 {
         didSet {
@@ -46,6 +49,10 @@ final class SpatialLab {
     private(set) var source: Mode?
     private(set) var depthCM: Int?
     private(set) var frequency = 0
+    var bluetoothMotion = false
+    var prediction = true
+    private(set) var outputLatency = 0.0
+    private(set) var motionPath = "Core Motion"
     private(set) var diagnostic = ""
     private(set) var probing = false
     @ObservationIgnored private var probeTask: Task<Void, Never>?
@@ -60,10 +67,18 @@ final class SpatialLab {
         diagnostic = "正在检测，请缓慢左右转头…"
         probeTask = Task {
             let feed = HeadphoneFeed()
-            defer { feed.stop(); probing = false; probeTask = nil }
+            let sony = SonyHeadphoneController.shared
+            sony.beginMotionAudit()
+            defer {
+                let report = sony.endMotionAudit()
+                if !Task.isCancelled { diagnostic += "\n" + feed.details + "\n" + report }
+                feed.stop()
+                probing = false
+                probeTask = nil
+            }
             do {
                 try Task.checkCancellation()
-                try feed.start()
+                try feed.start(bluetoothOutput: bluetoothMotion ? output?.portName : nil)
                 var measurements = TrackingFilter()
                 var samples = 0
                 var last: TimeInterval = -1
@@ -90,7 +105,7 @@ final class SpatialLab {
                 } else if angle < 2 {
                     diagnostic = "收到 \(samples) 帧，未测到明显转动。请转头再试。"
                 }
-                diagnostic += "\n" + feed.summary
+                if feed.usingHID { diagnostic += "\n来源 · 蓝牙 HID" }
             } catch {
                 if !Task.isCancelled { diagnostic = error.localizedDescription }
             }
@@ -111,7 +126,7 @@ final class SpatialLab {
     @ObservationIgnored private var routeID = ""
 
     var direction: HeadPose {
-        HeadPose(yaw: reverse && mode != .manual ? -pose.yaw : pose.yaw, pitch: pose.pitch)
+        HeadPose(yaw: reverse && mode != .manual ? -pose.yaw : pose.yaw, pitch: pose.pitch, roll: pose.roll)
     }
     var active: Bool { running || waiting }
 
@@ -303,7 +318,7 @@ final class SpatialLab {
             let feed = HeadphoneFeed()
             motion = feed
             source = .headphones
-            try feed.start()
+            try feed.start(bluetoothOutput: bluetoothMotion ? output?.portName : nil)
         }
     }
 
@@ -325,7 +340,8 @@ final class SpatialLab {
                 let sample = try motion?.read() ?? camera?.read()
                 if let sample, filter.accept(sample) {
                     last = now
-                    pose = filter.pose
+                    motionPath = motion?.usingHID == true ? "蓝牙 HID" : "Core Motion"
+                    pose = prediction && motion != nil ? filter.projected(latency: outputLatency) : filter.pose
                     tracking = true
                     if now - lastUI > 0.25 {
                         lastUI = now
@@ -355,13 +371,14 @@ final class SpatialLab {
 
     private func render() {
         stage?.orient(fixed ? direction : HeadPose(), center: center, width: width, mix: mix,
-                      reflections: reflections, distance: fixed ? filter.offset : 0)
+                      reflections: reflections, distance: fixed ? filter.offset : 0, room: room)
     }
 
     func refreshOutput() {
         let port = output
         outputName = port?.portName ?? "未选择耳机"
         spatialEnabled = port?.isSpatialAudioEnabled == true
+        outputLatency = AVAudioSession.sharedInstance().outputLatency
     }
 
     func routeChanged() {

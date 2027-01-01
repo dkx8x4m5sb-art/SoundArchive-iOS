@@ -1,4 +1,4 @@
-# Sound Archive v0.11.0
+# Sound Archive v0.12.0
 
 适用于 iOS 26 和 iPadOS 26 的独立 Sony 耳机控制与数据档案工具。App 使用系统提供的配件通道，可导入你选择的 Sound Connect 数据包，不能直接读取其他 App 的沙盒。
 
@@ -24,6 +24,9 @@
 在耳机首页打开「空间音频实验室」。戴好耳机并调低音量，先用内置雨声试听。两种播放方式互斥，切换前先停止试听。
 
 ### App 声场
+
+- 双耳渲染使用 [MIT KEMAR 弥散场响应](https://sound.media.mit.edu/resources/KEMAR.html)，Bill Gardner 和 Keith Martin，1994，MIT Media Laboratory。以实测脉冲响应卷积，支持方向切换淡化、四组模拟环境、按声部拖动方位和距离、仰角与反射量。房间反射为合成效果。使用耳机姿态时可启用水平角预测，上限 80 毫秒和 10 度。
+- 「同时尝试蓝牙 HID 直连」默认关闭。开启后仅检查同型号、系统可见且已连接的配件。仅尝试订阅符合 [Android Head Tracker](https://source.android.com/docs/core/interaction/sensors/head-tracker-hid-protocol) 标识和常见 13 字节格式的报告，不写入设备配置，不替代系统管理的经典蓝牙 HID。若服务不可见或没有数据，不能动态追踪。分享报告仅包含状态、角度统计、服务与能力代码和帧计数，不含设备地址、序列号或原始帧。
 
 - 「检测耳机传感器直连」仅订阅 Core Motion，8 秒内请缓慢左右转头。无需启动试听，不中断其他播放器。无连续姿态时可用静态声场，只有主动选择前置追踪才会使用摄像头。
 - 使用 Apple Music 时可在「设置 → App → 音乐 → 杜比全景声」选择「始终打开」，查看歌曲播放页的 Dolby Atmos 标志。硬件 EQ 仅切换耳机已有预设，按蓝牙输出记住首次试听前的预设。试听后点恢复，等耳机确认。不会对其他 App 的音频分轨或强制开启系统头追。
@@ -167,7 +170,7 @@ xcodebuild -project SoundArchive.xcodeproj \
 
 仓库内 `.github/workflows/ios.yml` 使用 `macos-26` runner，直接对仓库中的源码执行 XcodeGen 与构建。
 
-推送到 `main` 或在指定分支手动运行构建工作流，可得到未签名的 `SoundArchive-unsigned-v0.11.0.ipa`。安装到真机还需要签名。运行 `.github/workflows/simulator-test.yml` 可在 iPhone 模拟器执行单元测试、界面巡检和端到端导入断言。
+推送到 `main` 或在指定分支手动运行构建工作流，可得到未签名的 `SoundArchive-unsigned-v0.12.0.ipa`。安装到真机还需要签名。运行 `.github/workflows/simulator-test.yml` 可在 iPhone 模拟器执行单元测试、界面巡检和端到端导入断言。
 
 ## 隐私与数据安全
 

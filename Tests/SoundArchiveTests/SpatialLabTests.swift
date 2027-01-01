@@ -279,3 +279,39 @@ extension SpatialLabTests {
     }
     #endif
 }
+
+extension SpatialLabTests {
+    func testHeadTrackerReport() throws {
+        var data = Data(repeating: 0, count: 13)
+        data[5] = 0xC0
+        data[12] = 9
+        let report = try XCTUnwrap(TrackerPacket(data))
+        XCTAssertEqual(report.pose.yaw, 90, accuracy: 0.01)
+        XCTAssertEqual(report.epoch, 9)
+        XCTAssertNil(TrackerPacket(Data(data.dropLast())))
+        XCTAssertFalse(TrackerPacket.validMap(data))
+        var filter = TrackingFilter()
+        for i in 0...3 {
+            _ = filter.accept(PoseSample(time: Double(i)/50, pose: HeadPose(), epoch: 8))
+        }
+        XCTAssertFalse(filter.accept(PoseSample(time: 0.09, pose: report.pose, epoch: 9)))
+        XCTAssertEqual(filter.pose, HeadPose())
+    }
+
+    func testMeasuredLocations() throws {
+        let table = try KEMAR(rate: 44100)
+        XCTAssertEqual(table.taps, 128)
+        let left = KEMAR.direction(HeadPose().position(azimuth: -90))
+        let right = KEMAR.direction(HeadPose().position(azimuth: 90))
+        XCTAssertEqual(left ^ 1, right)
+        XCTAssertNotEqual(KEMAR.direction(HeadPose().position(azimuth: 0, elevation: 50)),
+                          KEMAR.direction(HeadPose().position(azimuth: 0)))
+        let rolled = HeadPose(roll: 90).position(azimuth: 90)
+        XCTAssertEqual(rolled.y, 1, accuracy: 0.001)
+        for rate in [8000.0, 48000, 96000] {
+            let bank = try KEMAR(rate: rate)
+            XCTAssertEqual(bank.table.count, bank.taps * 14 * 37 * 2)
+            XCTAssertTrue(bank.table.allSatisfy { $0.isFinite })
+        }
+    }
+}

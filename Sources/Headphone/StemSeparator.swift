@@ -40,6 +40,9 @@ enum StagePart: Int, CaseIterable, Sendable {
 struct StageMix: Sendable {
     var levels: [Float] = [1, 1, 1, 1, 1, 1]
     var angles: [Double] = [0, -30, 28, 0, -108, 108]
+    var heights = [Double](repeating: 0, count: 6)
+    var distances = [Float](repeating: 1, count: 6)
+    var sends = [Float](repeating: 1, count: 6)
     var solo: StagePart?
     var muted: Set<StagePart> = []
 

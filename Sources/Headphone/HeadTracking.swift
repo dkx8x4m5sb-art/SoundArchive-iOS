@@ -8,6 +8,7 @@ struct PoseSample: Sendable {
     let time: TimeInterval
     let pose: HeadPose
     var distance: Float?
+    var epoch: UInt8?
 }
 
 /// 只接受新鲜、连续的角度数据。蓝牙连通或耳机支持点头接听，均不等于有运动流。
@@ -17,6 +18,14 @@ struct TrackingFilter {
     private var lastDepth: TimeInterval?
     private var baseDepth: Float?
     private var count = 0
+    private var velocity: Double = 0
+
+    func projected(latency: TimeInterval) -> HeadPose {
+        let lead = min(0.08, max(0, latency))
+        var result = pose
+        result.yaw = HeadPose.wrap(pose.yaw + max(-10, min(10, velocity * lead)))
+        return result
+    }
     private(set) var distance: Float?
     private(set) var pose = HeadPose()
     private(set) var frequency = 0
@@ -24,14 +33,19 @@ struct TrackingFilter {
     var offset: Float { (distance ?? 0) - (baseDepth ?? distance ?? 0) }
 
     mutating func accept(_ value: PoseSample) -> Bool {
-        guard value.time.isFinite, value.pose.yaw.isFinite, value.pose.pitch.isFinite,
+        guard value.time.isFinite, value.pose.yaw.isFinite, value.pose.pitch.isFinite, value.pose.roll.isFinite,
               value.time > (latest?.time ?? -1) else { return false }
+        if let latest, latest.epoch != value.epoch { self = TrackingFilter() }
         let dt = value.time - (latest?.time ?? value.time)
         if dt > 0.45 { count = 0; frequency = 0 }
         if dt > 0 && dt < 0.45 {
             let rate = min(240, 1 / dt)
             frequency = Int((frequency == 0 ? rate : Double(frequency) * 0.85 + rate * 0.15).rounded())
         }
+        if let latest, dt > 0.002 && dt < 0.12 {
+            let speed = HeadPose.wrap(value.pose.yaw - latest.pose.yaw) / dt
+            velocity = velocity * 0.55 + 0.45 * min(400, max(-400, speed))
+        } else { velocity = 0 }
         latest = value
         count += 1
         if origin == nil { origin = value.pose }
@@ -49,6 +63,7 @@ struct TrackingFilter {
     }
 
     mutating func recenter() {
+        velocity = 0
         origin = latest?.pose
         baseDepth = distance
         pose = HeadPose()
@@ -65,6 +80,13 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
     private let state = Mutex(State())
     private let manager = CMHeadphoneMotionManager()
     private let queue = OperationQueue()
+    @MainActor private var link: SonyMotionLink?
+    @MainActor private(set) var usingHID = false
+    @MainActor var details: String {
+        guard let link else { return summary }
+        return summary + "\n蓝牙 · " + link.status + "\n公开服务 · " +
+            (link.services.isEmpty ? "无" : link.services.joined(separator: "、"))
+    }
     private var polling = false
     private var began = 0.0
     private var received = false
@@ -80,9 +102,14 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
         return "\(permission) · \(mode)\(manager.isDeviceMotionActive ? "已启动" : "未启动")"
     }
 
-    @MainActor func start() throws {
+    @MainActor func start(bluetoothOutput: String? = nil) throws {
         let status = CMHeadphoneMotionManager.authorizationStatus()
         guard status != .restricted && status != .denied else { throw LabError.deniedMotion }
+        if let bluetoothOutput {
+            let direct = SonyMotionLink()
+            link = direct
+            direct.start(bluetoothOutput)
+        }
         queue.maxConcurrentOperationCount = 1
         queue.qualityOfService = .userInteractive
         began = ProcessInfo.processInfo.systemUptime
@@ -107,7 +134,7 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
                 self?.state.withLock { $0.failed = true; $0.sample = nil }
                 return
             }
-            let pose = HeadPose(yaw: -motion.attitude.yaw * 180 / .pi, pitch: motion.attitude.pitch * 180 / .pi)
+            let pose = HeadPose(yaw: -motion.attitude.yaw * 180 / .pi, pitch: motion.attitude.pitch * 180 / .pi, roll: motion.attitude.roll * 180 / .pi)
             let sample = PoseSample(time: motion.timestamp, pose: pose)
             self?.state.withLock { $0.sample = sample; $0.failed = false }
         }
@@ -128,8 +155,13 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
     @MainActor func read() throws -> PoseSample? {
         let status = CMHeadphoneMotionManager.authorizationStatus()
         if status == .restricted || status == .denied { throw LabError.deniedMotion }
+        if let sample = link?.latest, !received || usingHID {
+            usingHID = true
+            return sample
+        }
+        if usingHID { return nil }
         let snapshot = state.withLock { $0 }
-        if snapshot.disconnected { throw LabError.noMotion }
+        if snapshot.disconnected && link == nil { throw LabError.noMotion }
         let elapsed = ProcessInfo.processInfo.systemUptime - began
         if !polling && !received && (elapsed >= 2.5 || snapshot.failed) {
             manager.stopDeviceMotionUpdates()
@@ -144,7 +176,7 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
             guard let motion = manager.deviceMotion else { return nil }
             return PoseSample(time: motion.timestamp,
                               pose: HeadPose(yaw: -motion.attitude.yaw * 180 / .pi,
-                                             pitch: motion.attitude.pitch * 180 / .pi))
+                                             pitch: motion.attitude.pitch * 180 / .pi, roll: motion.attitude.roll * 180 / .pi))
         }
         if snapshot.failed { throw LabError.noMotion }
         if snapshot.sample != nil { received = true }
@@ -152,6 +184,8 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
     }
 
     @MainActor func stop() {
+        link?.stop()
+        link = nil
         manager.delegate = nil
         manager.stopDeviceMotionUpdates()
         manager.stopConnectionStatusUpdates()

@@ -631,7 +631,21 @@ final class SonyHeadphoneController {
         }
     }
 
+    @ObservationIgnored private var motionCounts: [String:Int]?
+    func beginMotionAudit() { motionCounts = [:] }
+    func endMotionAudit() -> String {
+        defer { motionCounts = nil }
+        let codes = (functions ?? []).sorted().map { String(format: "%02X", $0) }
+        let stats = (motionCounts ?? [:]).map { "\($0.key)×\($0.value)" }.sorted()
+        return "MDR 能力 · " + (codes.isEmpty ? "未读取" : codes.joined(separator: " ")) +
+            "\nMDR 帧（类型/命令/长度）· " + (stats.isEmpty ? "无" : stats.joined(separator: " "))
+    }
+
     private func handle(_ frame: MDRFrame) {
+        if motionCounts != nil, !frame.isAck, let id = frame.payload.first {
+            let key = String(format: "%02X/%02X/", frame.type, id) + String(frame.payload.count)
+            motionCounts?[key, default: 0] += 1
+        }
         if frame.isAck {
             if frame.payload.isEmpty, transport.acknowledge(frame.seq) {
                 ackTimeout?.cancel()

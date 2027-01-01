@@ -51,10 +51,18 @@ struct ExternalListening: View {
                 Text("在 iPhone「设置 → App → 音乐 → 杜比全景声」选择「始终打开」。播放支持的歌曲，在播放页核对 Dolby Atmos 标志。已下载的立体声版本可能需要重新下载。")
                 Link("Apple 官方说明", destination: URL(string: "https://support.apple.com/zh-cn/109354")!)
             }
+            Toggle("同时尝试蓝牙 HID 直连", isOn: Binding(get: { lab.bluetoothMotion }, set: { lab.bluetoothMotion = $0 }))
+                .disabled(lab.active || lab.probing)
+            if lab.bluetoothMotion {
+                Text("仅检查 iOS 公开的同型号已连接配件。若系统隐藏头追服务，此路径不可用。").font(.footnote).foregroundStyle(.secondary)
+            }
             Button(lab.probing ? "检测中，请左右转头…" : "检测耳机传感器直连", systemImage: "gyroscope") {
                 lab.probe()
             }.disabled(lab.probing || lab.active || lab.loading)
-            if !lab.diagnostic.isEmpty && !lab.active { Text(lab.diagnostic).font(.footnote).textSelection(.enabled) }
+            if !lab.diagnostic.isEmpty && !lab.active {
+                Text(lab.diagnostic).font(.footnote).textSelection(.enabled)
+                if !lab.probing { ShareLink("分享脱敏检测结果", item: lab.diagnostic) }
+            }
             DisclosureGroup("耳机硬件 EQ 试听") {
                 if device != nil, let current = eq.current {
                     LabeledContent("耳机当前预设", value: eq.name(for: current))

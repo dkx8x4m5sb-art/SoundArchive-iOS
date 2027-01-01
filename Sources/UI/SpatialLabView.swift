@@ -168,6 +168,8 @@ struct SpatialLabView: View {
         }
         if lab.tracking {
             HStack {
+                Text("横滚 \(Int(lab.direction.roll.rounded()))°")
+                Spacer()
                 Text("俯仰 \(Int(lab.direction.pitch.rounded()))°")
                 Spacer()
                 if let cm = lab.depthCM { Text("\(cm) 厘米"); Spacer() }
@@ -198,6 +200,13 @@ struct SpatialLabView: View {
 
     private var spaceControls: some View {
         Section {
+            Picker("虚拟环境", selection: $lab.room) {
+                ForEach(ListeningRoom.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            if lab.mode == .headphones {
+                Toggle("转头延迟补偿", isOn: $lab.prediction)
+                LabeledContent("系统报告的输出延迟", value: "\(Int(lab.outputLatency * 1000)) ms")
+            }
             Toggle("声场固定在前方", isOn: $lab.fixed)
             if lab.mode == .headphones || lab.mode == .camera { Toggle("反转左右追踪方向", isOn: $lab.reverse) }
             VStack {
@@ -215,6 +224,7 @@ struct SpatialLabView: View {
                 Slider(value: $lab.reflections, in: 0...1).accessibilityLabel("空间反射")
             }
             Button("恢复声场设置") {
+                lab.room = .cinema
                 lab.center = 0
                 lab.width = lab.clip?.split == true ? 132 : 60
                 lab.reflections = 0.45
@@ -224,7 +234,7 @@ struct SpatialLabView: View {
                 lab.mix = StageMix()
             }
         } header: { Text("声场") } footer: {
-            Text("向右转头时，正前方的雨声应偏向左耳。建议关闭控制中心的立体声空间化，避免重复处理。")
+            Text("双耳响应来自 MIT Media Lab 的 Gardner 与 Martin（1994）。向右转头时，正前方的雨声应偏向左耳。建议关闭控制中心的立体声空间化，避免重复处理。")
         }
     }
 
@@ -234,7 +244,7 @@ struct SpatialLabView: View {
         if lab.mode == .still { return "静态声场" }
         if !lab.running { return "尚未开始" }
         if !lab.tracking { return lab.source == .headphones ? "检测耳机姿态…" : "请正对摄像头" }
-        if lab.source == .headphones { return "耳机传感器" }
+        if lab.source == .headphones { return lab.motionPath }
         return lab.depthCM == nil ? "前置面部追踪" : "原深感追踪"
     }
 
@@ -285,6 +295,7 @@ private struct StemMixer: View {
                         Text("\(Int((lab.mix.levels[index] * 100).rounded()))%").frame(width: 46)
                     }
                     if lab.renderer == .app {
+                        SpatialPlacement(lab: lab, part: part)
                         HStack {
                             Image(systemName: "location.north.line")
                             Slider(value: $lab.mix.angles[index], in: -180...180, step: 5).accessibilityLabel("\(name)方位")
@@ -345,5 +356,42 @@ private struct SoundCompass: View {
             .foregroundStyle(.white).frame(width: 30, height: 30)
             .background(tint, in: Circle())
             .offset(x: CGFloat(radius * sin(angle)), y: CGFloat(-radius * cos(angle)))
+    }
+}
+
+private struct SpatialPlacement: View {
+    @Bindable var lab: SpatialLab
+    let part: StagePart
+    private var i: Int { part.rawValue }
+
+    var body: some View {
+        DisclosureGroup("三维位置与反射") {
+            ZStack {
+                Circle().fill(part.tint.opacity(0.07))
+                Circle().stroke(part.tint.opacity(0.2))
+                Image(systemName: "headphones")
+                Text("前").font(.caption2).offset(y: -84)
+                let a = lab.mix.angles[i] * .pi / 180
+                let r = Double(lab.mix.distances[i]) * 22
+                Image(systemName: part.symbol)
+                    .foregroundStyle(.white).frame(width: 30, height: 30)
+                    .background(part.tint, in: Circle())
+                    .offset(x: CGFloat(r*sin(a)), y: CGFloat(-r*cos(a)))
+            }
+            .frame(width: 176, height: 176)
+            .contentShape(Circle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+                let x = Double(value.location.x - 88)
+                let y = Double(88 - value.location.y)
+                lab.mix.distances[i] = Float(min(3.5, max(0.7, hypot(x,y) / 22)))
+                if hypot(x,y) > 3 { lab.mix.angles[i] = atan2(x,y) * 180 / .pi }
+            }).padding(.vertical, 10)
+            LabeledContent("距离", value: String(format: "%.1f 米", lab.mix.distances[i]))
+            Slider(value: $lab.mix.distances[i], in: 0.7...3.5).accessibilityLabel("距离")
+            LabeledContent("仰角", value: "\(Int(lab.mix.heights[i]))°")
+            Slider(value: $lab.mix.heights[i], in: -40...90, step: 5).accessibilityLabel("仰角")
+            LabeledContent("反射量", value: "\(Int(lab.mix.sends[i]*100))%")
+            Slider(value: $lab.mix.sends[i], in: 0...1.5).accessibilityLabel("反射量")
+        }
     }
 }
