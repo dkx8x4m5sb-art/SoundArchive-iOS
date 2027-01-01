@@ -58,7 +58,10 @@ struct ExternalListening: View {
                     .disabled(lab.active || lab.probing)
                 Text("开启后，仅对已验证并处于关闭状态的标准头追接口请求供电和 100 Hz 上报。结束时尝试恢复，若意外断开请重新连接耳机。")
                     .font(.footnote).foregroundStyle(.secondary)
-                Text("仅检查 iOS 公开的同型号已连接配件。若系统隐藏头追服务，此路径不可用。").font(.footnote).foregroundStyle(.secondary)
+                Toggle("未找到时搜索 WF-1000XM5 广播", isOn: Binding(get: { lab.searchTracker }, set: { lab.searchTracker = $0 }))
+                    .disabled(lab.active || lab.probing)
+                Text("若系统未列出同型号配件，开启后将在前台搜索 3 秒。仅在附近只有一副同型号耳机时开启。通过广播找到的设备只尝试读取，不发送启动命令。若 iOS 隐藏头追服务，此路径不可用。")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
             Button(lab.probing ? "检测中，请左右转头…" : "检测耳机传感器直连", systemImage: "gyroscope") {
                 lab.probe()

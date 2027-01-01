@@ -50,6 +50,7 @@ final class SpatialLab {
     private(set) var depthCM: Int?
     private(set) var frequency = 0
     var bluetoothMotion = false
+    var searchTracker = false
     var activateTracker = false
     var prediction = true
     private(set) var outputLatency = 0.0
@@ -79,7 +80,7 @@ final class SpatialLab {
             }
             do {
                 try Task.checkCancellation()
-                try feed.start(bluetoothOutput: bluetoothMotion ? output?.portName : nil, activate: activateTracker)
+                try feed.start(bluetoothOutput: bluetoothMotion ? output?.portName : nil, activate: activateTracker, search: searchTracker)
                 var measurements = TrackingFilter()
                 var samples = 0
                 var last: TimeInterval = -1
@@ -319,7 +320,7 @@ final class SpatialLab {
             let feed = HeadphoneFeed()
             motion = feed
             source = .headphones
-            try feed.start(bluetoothOutput: bluetoothMotion ? output?.portName : nil, activate: activateTracker)
+            try feed.start(bluetoothOutput: bluetoothMotion ? output?.portName : nil, activate: activateTracker, search: searchTracker)
         }
     }
 

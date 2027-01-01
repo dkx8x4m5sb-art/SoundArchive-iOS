@@ -407,3 +407,29 @@ extension SpatialLabTests {
         XCTAssertEqual(recovery.step(HeadPose(), now: 3.16), HeadPose())
     }
 }
+
+extension SpatialLabTests {
+    func testTrackerSearchAcceptsOnlyUniqueConnectableModel() {
+        var scan = TrackerDiscovery()
+        let id = UUID()
+        scan.observe(id: id, local: "LE_WF-1000XM5", cached: nil, canConnect: false)
+        XCTAssertNil(scan.unique)
+        scan.observe(id: id, local: "LE_Sony YY2963", cached: "WF-1000XM5", canConnect: true)
+        XCTAssertEqual(scan.unique, id)
+        scan.observe(id: id, local: nil, cached: "YY2963", canConnect: true)
+        XCTAssertEqual(scan.matched.count, 1)
+        scan.observe(id: UUID(), local: "WF-1000XM5", cached: nil, canConnect: false)
+        XCTAssertNil(scan.unique)
+    }
+
+    func testTrackerSearchRejectsMissingConflictingAndPartialNames() {
+        var scan = TrackerDiscovery()
+        for name in ["WH-1000XM5", "YY29630", "Bob WF-1000XM5", "WF-1000XM50", ""] {
+            scan.observe(id: UUID(), local: name, cached: nil, canConnect: true)
+        }
+        scan.observe(id: UUID(), local: nil, cached: nil, canConnect: true)
+        scan.observe(id: UUID(), local: "YY2963", cached: "WH-1000XM5", canConnect: true)
+        XCTAssertTrue(scan.matched.isEmpty)
+        XCTAssertTrue(scan.connectable.isEmpty)
+    }
+}
