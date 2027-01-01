@@ -143,7 +143,7 @@ struct SpatialLabView: View {
                           systemImage: lab.active ? "stop.fill" : "play.fill")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent).disabled(lab.clip == nil || lab.loading || lab.probing)
+                .buttonStyle(.borderedProminent).disabled(lab.clip == nil || lab.loading || lab.probing || (!lab.active && SonyHeadphoneController.shared.gatt.busy))
                 if lab.renderer == .app {
                     Button("正面校准") { lab.recenter() }
                         .buttonStyle(.bordered).disabled(!lab.tracking && lab.mode != .manual)

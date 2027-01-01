@@ -31,6 +31,10 @@ final class ForegroundAndGATTTests: XCTestCase {
         XCTAssertFalse(control.beginWrite([0xB8, 0x10, 0]))
         control.receive([0xB9, 0x10, 0])
         XCTAssertEqual(control.pending, true)
+        control.beginReadback()
+        control.receive([0xB7, 0x10, 0])
+        XCTAssertEqual(control.pending, true)
+        control.beginReadback()
         control.receive([0xB7, 0x10, 0])
         XCTAssertNil(control.pending)
         XCTAssertEqual(control.enabled, true)
@@ -94,5 +98,62 @@ extension ForegroundAndGATTTests {
         XCTAssertNil(search.unique)
         search.observe(id: id, local: "WF-1000XM5", cached: nil, canConnect: true)
         XCTAssertEqual(search.unique, id)
+    }
+}
+
+extension ForegroundAndGATTTests {
+    private func closing() -> SonyGATTControl {
+        var state = SonyGATTControl()
+        state.receive([0xB3, 0x10, 0])
+        state.receive([0xB7, 0x10, 0])
+        XCTAssertEqual(state.request(false), [0xB8, 0x10, 1])
+        XCTAssertTrue(state.beginWrite([0xB8, 0x10, 1]))
+        return state
+    }
+
+    func testDelayedCloseIgnoresStaleInitialParameterAndDuplicates() {
+        var state = closing()
+        state.receive([0xB7, 0x10, 0])
+        XCTAssertTrue(state.replies.isEmpty)
+        state.beginReadback()
+        state.receive([0xB7, 0x10, 0])
+        XCTAssertTrue(state.busy)
+        state.beginReadback()
+        state.receive([0xB9, 0x10, 1])
+        state.receive([0xB7, 0x10, 1])
+        state.receive([0xB7, 0x10, 1])
+        XCTAssertTrue(state.busy)
+        state.beginReadback()
+        state.receive([0xB7, 0x10, 1])
+        XCTAssertEqual(state.replies, [true, false, false])
+        XCTAssertFalse(state.busy)
+        XCTAssertEqual(state.enabled, false)
+        state.receive([0xB9, 0x10, 0])
+        XCTAssertTrue(state.needsHelp)
+        XCTAssertEqual(state.enabled, true)
+    }
+
+    func testRefusedClosePreservesActualStatus() {
+        var state = closing()
+        for value: UInt8 in [0, 1, 0, 0] {
+            state.beginReadback()
+            state.receive([0xB7, 0x10, value])
+        }
+        state.expire()
+        XCTAssertEqual(state.enabled, true)
+        XCTAssertTrue(state.needsHelp)
+        XCTAssertFalse(state.busy)
+    }
+
+    func testReadOnlyCheckRequiresBothSettingAndAvailability() {
+        var state = SonyGATTControl()
+        state.startReading()
+        XCTAssertNil(state.request(false))
+        state.receive([0xB7, 0x10, 1])
+        XCTAssertTrue(state.busy)
+        state.receive([0xB3, 0x10, 0])
+        XCTAssertEqual(state.enabled, false)
+        XCTAssertFalse(state.busy)
+        XCTAssertTrue(state.replies.isEmpty)
     }
 }

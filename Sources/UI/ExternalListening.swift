@@ -48,11 +48,16 @@ struct ExternalListening: View {
 
     @ViewBuilder private func gattControls(route: String) -> some View {
         let state = controller.gatt
+        Button(state.reading ? "读取中…" : "读取 Sony GATT 状态", systemImage: "arrow.clockwise") {
+            lab.clearDiagnostic()
+            controller.readGATT(route: route)
+        }
+        .disabled(state.busy || lab.loading)
         if let enabled = state.enabled {
             Button {
                 change = GATTChange(target: !enabled, route: route)
             } label: {
-                LabeledContent("Sony GATT 连接", value: enabled ? "已开启" : "已关闭")
+                LabeledContent("Sony GATT 连接", value: state.pending != nil ? "核对中…" : (enabled ? "已开启" : "已关闭"))
             }
             .disabled(!state.canChange || lab.loading)
             .confirmationDialog("更改耳机的 GATT 设置？", isPresented: Binding(
@@ -60,6 +65,7 @@ struct ExternalListening: View {
                 Button(choice.target ? "开启 Sony GATT" : "关闭 Sony GATT") {
                     guard device == choice.route, !lab.active, !lab.probing,
                           controller.gatt.enabled == !choice.target else { return }
+                    lab.clearDiagnostic()
                     controller.changeGATT(to: choice.target, route: choice.route)
                 }
                 Button("取消", role: .cancel) {}
@@ -67,8 +73,17 @@ struct ExternalListening: View {
                 Text("此设置会保留在耳机中，可能断开连接或影响语音助手、触控和音质选项。开启不保证能获得头追。重新连接并检测后可在这里切回原设置。")
             }
         }
+        if !state.replies.isEmpty {
+            Text("设置后回读 · " + state.replies.map { $0 ? "开" : "关" }.joined(separator: " → "))
+                .font(.footnote).foregroundStyle(.secondary)
+        }
         if !state.message.isEmpty {
-            Text(state.message).font(.footnote).foregroundStyle(.secondary)
+            Text(state.message).font(.footnote).foregroundStyle(state.needsHelp ? Color.orange : Color.secondary)
+        }
+        if state.needsHelp {
+            Text("无需反复切换。退出本 App，在 Sony | Sound Connect 的「我的设备 → 设备设置 → 系统」检查「服务链接」，关闭后返回这里只读取状态。服务链接与此开关是否同步以回读为准。")
+                .font(.footnote).foregroundStyle(.secondary)
+            Link("Sony 服务链接说明", destination: URL(string: "https://www.sony.com/electronics/support/articles/00298369")!)
         }
     }
 
@@ -78,6 +93,10 @@ struct ExternalListening: View {
             DisclosureGroup("Apple Music 杜比全景声") {
                 Text("在 iPhone「设置 → App → 音乐 → 杜比全景声」选择「始终打开」。播放支持的歌曲，在播放页核对 Dolby Atmos 标志。已下载的立体声版本可能需要重新下载。")
                 Link("Apple 官方说明", destination: URL(string: "https://support.apple.com/zh-cn/109354")!)
+            }
+            if let device, !lab.probing, !lab.active, controller.displayName == SonyModel.xm5,
+               controller.settings.functions.contains(0xB2) {
+                gattControls(route: device)
             }
             Toggle("同时尝试蓝牙 HID 直连", isOn: Binding(get: { lab.bluetoothMotion }, set: { lab.bluetoothMotion = $0 }))
                 .disabled(lab.active || lab.probing)
@@ -93,12 +112,9 @@ struct ExternalListening: View {
             }
             Button(lab.probing ? "检测中，请左右转头…" : "检测耳机传感器直连", systemImage: "gyroscope") {
                 lab.probe()
-            }.disabled(lab.probing || lab.active || lab.loading || controller.gatt.pending != nil)
+            }.disabled(lab.probing || lab.active || lab.loading || controller.gatt.busy)
             Text("检测时会通过已连接的 WF-1000XM5 控制通道读取蓝牙连接和传感器优化状态，不更改这两项设置。")
                 .font(.footnote).foregroundStyle(.secondary)
-            if let device, !lab.probing, !lab.active {
-                gattControls(route: device)
-            }
             if !lab.diagnostic.isEmpty && !lab.active {
                 Text("上次检测\n" + lab.diagnostic).font(.footnote).textSelection(.enabled)
                 if !lab.probing { ShareLink("分享脱敏检测结果", item: lab.diagnostic) }

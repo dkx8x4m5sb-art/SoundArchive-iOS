@@ -652,19 +652,52 @@ final class SonyHeadphoneController {
         return port.uid
     }
 
-    func changeGATT(to target: Bool, route: String) {
-        guard matchingRoute == route, gattRoute == route, functions?.contains(0xB2) == true,
-              motionCounts == nil, let packet = gatt.request(target) else { return }
+    func readGATT(route: String) {
+        guard matchingRoute == route, !gatt.busy, motionCounts == nil,
+              functions?.contains(0xB2) == true else { return }
+        gattRoute = route
+        gatt.startReading()
+        armGATTTimeout()
+        send([0xB2, 0x10])
+        send([0xB6, 0x10])
+    }
+
+    private func armGATTTimeout() {
         gattTimeout?.cancel()
         gattTimeout = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
             self?.gatt.expire()
         }
+    }
+
+    private func verifyGATT(route: String) {
+        gattTimeout?.cancel()
+        gattTimeout = Task { [weak self] in
+            // 从写入开始计时，查询约在 0.7、2、4 和 6 秒发出，不再次修改耳机。
+            for delay in [700, 1300, 2000, 2000] {
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                guard let self, self.gatt.pending != nil else { return }
+                guard self.matchingRoute == route, self.gattRoute == route else {
+                    self.gatt.expire()
+                    return
+                }
+                self.send([0xB6, 0x10])
+                self.send([0xB2, 0x10])
+            }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            self?.gatt.expire()
+        }
+    }
+
+    func changeGATT(to target: Bool, route: String) {
+        guard matchingRoute == route, gattRoute == route, functions?.contains(0xB2) == true,
+              motionCounts == nil, let packet = gatt.request(target) else { return }
+        armGATTTimeout()
         send(packet)
     }
 
     func beginMotionAudit(output: String) {
-        guard gatt.pending == nil else { return }
+        guard !gatt.busy else { return }
         gatt = SonyGATTControl()
         gattRoute = matchingRoute
         guard state.isConnected, session != nil, displayName == SonyModel.xm5,
@@ -734,7 +767,7 @@ final class SonyHeadphoneController {
         }
         if gattRoute != nil, functions?.contains(0xB2) == true {
             gatt.receive(frame.payload)
-            if gatt.pending == nil { gattTimeout?.cancel() }
+            if !gatt.busy { gattTimeout?.cancel() }
         }
         motionAudit?.receive(frame.payload)
         for reply in settings.receive(frame.payload) { send(reply) }
@@ -817,8 +850,9 @@ final class SonyHeadphoneController {
                     gatt.expire()
                     continue
                 }
-                transport.append([0xB6, 0x10])
-                transport.append([0xB2, 0x10])
+                verifyGATT(route: gattRoute)
+            } else if packet.payload == [0xB6, 0x10] {
+                gatt.beginReadback()
             }
             if packet.payload.first == 0x58 {
                 guard let id = equalizer.pending, equalizer.matchesPending(packet.payload) else {

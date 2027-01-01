@@ -62,6 +62,8 @@ final class SpatialLab {
     @ObservationIgnored private var previousServices = ServiceComparison()
 
     // 只订阅运动数据，不启动音频会话，避免中断外部播放器。
+    func clearDiagnostic() { diagnostic = "" }
+
     func probe() {
         guard !active, !probing, !loading, output != nil else {
             diagnostic = "请先连接耳机，并在控制中心选择它作为输出。"
@@ -257,7 +259,7 @@ final class SpatialLab {
     }
 
     func start() {
-        guard let clip, !active, !loading, !probing else { return }
+        guard let clip, !active, !loading, !probing, !SonyHeadphoneController.shared.gatt.busy else { return }
         message = ""
         waiting = true
         task = Task {

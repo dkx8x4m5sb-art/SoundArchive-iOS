@@ -63,27 +63,64 @@ struct SonyGATTControl {
     private(set) var sent = false
     private(set) var message = ""
 
-    var canChange: Bool { available == true && enabled != nil && pending == nil }
+    private(set) var reading = false
+    private(set) var replies = [Bool]()
+    private var waitingForParameter = false
+    private var confirmedTarget: Bool?
+    private(set) var needsHelp = false
+    var busy: Bool { reading || pending != nil }
+    var canChange: Bool { available == true && enabled != nil && !busy }
+
+    mutating func startReading() {
+        guard !busy else { return }
+        self = SonyGATTControl()
+        reading = true
+        message = "正在通过耳机控制通道读取…"
+    }
 
     mutating func receive(_ payload: [UInt8]) {
         guard payload.count == 3, payload[1] == 0x10, payload[2] <= 1 else { return }
+        let value = payload[2] == 0
         switch payload[0] {
         case 0xB3, 0xB5:
-            available = payload[2] == 0
+            available = value
         case 0xB7, 0xB9:
-            enabled = payload[2] == 0
-            if let pending, sent, payload[0] == 0xB7 {
-                message = enabled == pending ? "耳机已确认，重新检测可查看服务变化。" : "耳机回读与请求不一致，请重新检测。"
-                self.pending = nil
-                sent = false
+            enabled = value
+            if let target = pending, sent {
+                guard payload[0] == 0xB7, waitingForParameter else { return }
+                waitingForParameter = false
+                replies.append(value)
+                if replies.count >= 2 && replies.suffix(2).allSatisfy({ $0 == target }) {
+                    confirmedTarget = target
+                    message = target ? "已连续确认 GATT 开启。" : "已连续确认 GATT 关闭。"
+                    pending = nil
+                    sent = false
+                } else {
+                    message = "第 \(replies.count) 次回读为\(value ? "开" : "关")，正在复核…"
+                }
+            } else if let confirmedTarget, confirmedTarget != value {
+                self.confirmedTarget = nil
+                needsHelp = value
+                message = value ? "耳机又报告 GATT 开启，请检查服务链接设置。" : "耳机已报告 GATT 关闭。"
+            } else if needsHelp && !value {
+                needsHelp = false
+                message = "耳机当前报告 GATT 关闭。"
             }
-        default: break
+        default: return
+        }
+        if reading, let available, enabled != nil {
+            reading = false
+            message = available ? "" : "耳机当前不允许更改 GATT。"
         }
     }
 
     mutating func request(_ target: Bool) -> [UInt8]? {
         guard canChange, enabled != target else { return nil }
         pending = target
+        replies.removeAll()
+        confirmedTarget = nil
+        needsHelp = false
+        waitingForParameter = false
         message = "等待耳机回读…"
         return [0xB8, 0x10, target ? 0 : 1]
     }
@@ -95,12 +132,25 @@ struct SonyGATTControl {
         return true
     }
 
+    // 在读取请求真正出队时开启接收窗口，通知和重复响应不计入确认。
+    mutating func beginReadback() {
+        if pending != nil && sent { waitingForParameter = true }
+    }
+
     mutating func expire() {
-        guard pending != nil else { return }
+        guard busy else { return }
+        let target = pending
+        reading = false
         pending = nil
         sent = false
-        enabled = nil
-        message = "未确认 GATT 开关状态，请重新连接后检测。"
+        waitingForParameter = false
+        if let target, let last = replies.last, last != target, enabled == last {
+            needsHelp = !target
+            message = target ? "耳机仍报告关闭，未确认开启。" : "耳机仍报告开启，未确认关闭。请检查 Sony 服务链接。"
+        } else {
+            enabled = nil
+            message = "未获得稳定的 GATT 回读，请重新读取状态。"
+        }
     }
 }
 
