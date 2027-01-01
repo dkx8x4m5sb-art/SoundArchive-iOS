@@ -276,8 +276,8 @@ private struct NoiseControlCard: View {
 
 private struct HomeUsageCard: View {
     let onOpenUsage: () -> Void
-    @Query(sort: \ArchiveRecord.timestamp, order: .reverse) private var records: [ArchiveRecord]
-    @Query(sort: \ArchiveDevice.name) private var devices: [ArchiveDevice]
+    @Environment(\.modelContext) private var context
+    @Query private var imports: [ImportSession]
     @State private var totals: UsageAnalytics.OverallTotals?
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -321,23 +321,10 @@ private struct HomeUsageCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .task(id: records.count) { await loadTotals() }
-    }
-
-    @MainActor
-    private func loadTotals() async {
-        let values = records
-            .filter { $0.timestamp > .distantPast && ($0.metric == "duration" || $0.metric == "usage_day") }
-            .map {
-                UsageAnalytics.RecordValue(timestamp: $0.timestamp, deviceID: $0.deviceID,
-                                           deviceName: $0.deviceName, category: $0.category,
-                                           metric: $0.metric, value: $0.value)
-            }
-        let deviceValues = devices.map { UsageAnalytics.DeviceValue(id: $0.deviceID, name: $0.name) }
-        let result = await Task.detached(priority: .userInitiated) {
-            UsageAnalytics.buildOverallTotals(records: values, devices: deviceValues)
-        }.value
-        if !Task.isCancelled { totals = result }
+        .task(id: imports.count) {
+            let result = try? await ArchiveDataWorker.shared.totals(context.container)
+            if !Task.isCancelled { totals = result }
+        }
     }
 }
 

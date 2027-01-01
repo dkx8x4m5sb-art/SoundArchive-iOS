@@ -45,7 +45,8 @@ private struct XM5Unit: View {
             context.translateBy(x: -66, y: -54)
             draw(&context)
         }
-        .shadow(color: .black.opacity(0.16), radius: 7, y: 9)
+        .compositingGroup()
+        .shadow(color: .black.opacity(0.12), radius: 5, y: 4)
     }
 
     private func draw(_ c: inout GraphicsContext) {
@@ -69,7 +70,7 @@ private struct XM5Unit: View {
         c.fill(foam, with: gradient([high, mid, low, low], CGPoint(x: 24, y: 34), CGPoint(x: 17, y: 84)))
         c.fill(Path(ellipseIn: CGRect(x: 32, y: 35, width: 26, height: 49)),
                with: gradient([mid, low], CGPoint(x: 31, y: 50), CGPoint(x: 45, y: 60)))
-        c.fill(Path(ellipseIn: CGRect(x: 35, y: 40, width: 23, height: 39)), with: .color(dark.opacity(0.9)))
+        c.fill(Path(ellipseIn: CGRect(x: 35, y: 40, width: 23, height: 39)), with: .color(silver ? low.opacity(0.75) : dark.opacity(0.9)))
 
         let shell = Path { p in
             p.move(to: CGPoint(x: 44, y: 46))
@@ -79,16 +80,13 @@ private struct XM5Unit: View {
             p.addCurve(to: CGPoint(x: 40, y: 68), control1: CGPoint(x: 53, y: 96), control2: CGPoint(x: 39, y: 86))
             p.addCurve(to: CGPoint(x: 44, y: 46), control1: CGPoint(x: 40, y: 59), control2: CGPoint(x: 42, y: 55))
         }
-        c.fill(shell, with: gradient([high, mid, low, dark, mid], CGPoint(x: 51, y: 13), CGPoint(x: 96, y: 102)))
+        c.fill(shell, with: gradient([high, mid, low], CGPoint(x: 55, y: 10), CGPoint(x: 74, y: 96)))
         c.stroke(shell, with: .color(low.opacity(0.42)), lineWidth: 0.65)
         c.drawLayer { layer in
             layer.clip(to: shell)
-            var highlight = layer
-            highlight.translateBy(x: 60, y: 27)
-            highlight.rotate(by: .degrees(35))
-            highlight.fill(Path(ellipseIn: CGRect(x: -20, y: -47, width: 39, height: 96)),
-                           with: gradient([.white.opacity(0.60), .white.opacity(0.02), .white.opacity(0.19)],
-                                          CGPoint(x: -15, y: -6), CGPoint(x: 12, y: 16)))
+            layer.fill(shell, with: .radialGradient(
+                Gradient(colors: [.white.opacity(silver ? 0.46 : 0.22), .white.opacity(0)]),
+                center: CGPoint(x: 56, y: 25), startRadius: 0, endRadius: 45))
             layer.stroke(shell, with: gradient([.white.opacity(0.7), .clear, .white.opacity(0.2)],
                                              CGPoint(x: 47, y: 9), CGPoint(x: 60, y: 93)), lineWidth: 2)
         }
@@ -98,6 +96,7 @@ private struct XM5Unit: View {
             p.addCurve(to: CGPoint(x: 124, y: 51), control1: CGPoint(x: 111, y: 17), control2: CGPoint(x: 124, y: 32))
             p.addCurve(to: CGPoint(x: 78, y: 94), control1: CGPoint(x: 124, y: 70), control2: CGPoint(x: 98, y: 94))
             p.addCurve(to: CGPoint(x: 59, y: 80), control1: CGPoint(x: 64, y: 95), control2: CGPoint(x: 58, y: 89))
+            p.addCurve(to: CGPoint(x: 61, y: 54), control1: CGPoint(x: 58, y: 70), control2: CGPoint(x: 59, y: 61))
             p.closeSubpath()
         }
         c.fill(panel, with: .radialGradient(Gradient(colors: [high, mid, low]), center: CGPoint(x: 86, y: 31),

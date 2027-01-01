@@ -10,13 +10,14 @@ enum CloudBackupFormat: String, Sendable {
 }
 
 /// 云端备份导入入口：自动识别 SQLite / Realm 并写入本机档案。
-@MainActor
 struct CloudBackupImportService {
     static let sqliteHeader = Data("SQLite format 3".utf8)
     static let realmHeader = Data("T-DB".utf8)
 
     static func format(of data: Data) -> CloudBackupFormat {
         if data.count >= 16, data.prefix(15) == sqliteHeader { return .sqlite }
+        // Realm Core 的两个 64 位 top ref 之后才是 T-DB 标识。
+        if data.count >= 24, data.dropFirst(16).starts(with: realmHeader) { return .realm }
         if data.starts(with: realmHeader) { return .realm }
         return .unknown
     }
@@ -52,5 +53,17 @@ struct CloudBackupImportService {
                                        devices: 0,
                                        tables: report.discoveredFiles.count,
                                        warnings: report.warnings)
+    }
+}
+
+extension ArchiveImportWorker {
+    func restore(_ data: Data, key: String, title: String, container: ModelContainer) throws -> CloudBackupImportReport {
+        let work = ModelContext(container)
+        work.autosaveEnabled = false
+        let report = try CloudBackupImportService().importData(data, mediaKey: key, into: work)
+        work.insert(ImportSession(sourceName: "云端备份 · " + title, recordCount: report.inserted,
+                                  duplicateCount: report.duplicates, warnings: report.warnings))
+        try work.save()
+        return report
     }
 }

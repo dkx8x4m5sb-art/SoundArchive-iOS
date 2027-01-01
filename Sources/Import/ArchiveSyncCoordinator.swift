@@ -55,14 +55,15 @@ struct SonyArchiveRemote: ArchiveRemote {
     }
 }
 
-struct ArchiveOwnershipGroup: Identifiable {
-    struct Key: Hashable {
+struct ArchiveOwnershipGroup: Identifiable, Sendable {
+    struct Key: Hashable, Sendable {
         let domain: SonyBackupDomain
         let device: String
     }
     let id: Key
     let name: String
-    let count: Int
+    let ids: [UUID]
+    var count: Int { ids.count }
 
     static func key(_ record: ArchiveRecord) -> Key? {
         guard record.syncOwnerID == nil, record.cloudSyncedAt == nil, let domain = record.backupDomain else { return nil }
@@ -70,17 +71,17 @@ struct ArchiveOwnershipGroup: Identifiable {
     }
 
     static func unassigned(_ records: [ArchiveRecord], devices: [ArchiveDevice]) -> [Self] {
-        var totals = [Key: Int]()
+        var totals = [Key: [UUID]]()
         var names = [String: String]()
         for device in devices { names[device.deviceID] = device.name }
         for record in records {
             guard let key = key(record) else { continue }
-            totals[key, default: 0] += 1
+            totals[key, default: []].append(record.id)
             if !record.deviceName.isEmpty, names[key.device] == nil { names[key.device] = record.deviceName }
         }
-        return totals.map { key, count in
+        return totals.map { key, ids in
             let label = key.device.isEmpty ? "无设备标识" : SonyModel.name(names[key.device] ?? "未知设备")
-            return Self(id: key, name: label, count: count)
+            return Self(id: key, name: label, ids: ids)
         }.sorted { ($0.name, $0.id.domain.rawValue, $0.id.device) < ($1.name, $1.id.domain.rawValue, $1.id.device) }
     }
 }
@@ -134,16 +135,13 @@ final class ArchiveSyncCoordinator {
         }
     }
 
-    func claim(recordIDs: Set<UUID>, accountID: String, in context: ModelContext) throws {
+    func claim(recordIDs: Set<UUID>, accountID: String, in context: ModelContext) async throws {
         try check(accountID, automatic: false)
         guard !recordIDs.isEmpty else { return }
         guard !busy else { throw ArchiveSyncError.changed }
-        let work = ModelContext(context.container)
-        let rows = try work.fetch(FetchDescriptor<ArchiveRecord>(predicate: #Predicate { $0.syncOwnerID == nil }))
-            .filter { recordIDs.contains($0.id) && ArchiveOwnershipGroup.key($0) != nil }
-        guard rows.count == recordIDs.count else { throw ArchiveSyncError.changed }
-        for row in rows { row.syncOwnerID = accountID }
-        try work.save()
+        manualUpload = true
+        defer { endManualUpload() }
+        try await ArchiveDataWorker.shared.claim(recordIDs: recordIDs, accountID: accountID, container: context.container)
     }
 
     private func check(_ account: String, automatic: Bool) throws {
@@ -175,14 +173,9 @@ final class ArchiveSyncCoordinator {
         messageOwner = account
         hasError = false
         message = "正在检查待同步记录…"
-        let work = ModelContext(container)
-        work.autosaveEnabled = false
         do {
             try check(account, automatic: automatic)
-            let descriptor = FetchDescriptor<ArchiveRecord>(predicate: #Predicate {
-                $0.syncOwnerID == account && $0.cloudSyncedAt == nil
-            })
-            let pending = try work.fetch(descriptor).filter { $0.backupDomain != nil }
+            let pending = try await ArchiveDataWorker.shared.pending(container, account: account)
             let recovery = SonyBackupDomain.allCases.filter { remote.needsRecovery($0, account: account) }
             guard !pending.isEmpty || !recovery.isEmpty else { message = "没有待上传的记录"; return }
             var results: [String] = []
@@ -192,15 +185,13 @@ final class ArchiveSyncCoordinator {
                 try check(account, automatic: automatic)
                 message = "正在同步\(domain.title)…"
                 do {
-                    let count = try await syncDomain(domain, records: records, account: account, automatic: automatic, in: work)
+                    let count = try await syncDomain(domain, records: records, account: account, automatic: automatic, in: container)
                     try check(account, automatic: automatic)
                     let now = Date()
-                    for row in records { row.cloudSyncedAt = now }
-                    try work.save()
+                    try await ArchiveDataWorker.shared.mark(container, account: account, ids: Set(records.map(\.id)), date: now)
                     defaults.set(now, forKey: "archive.lastSuccess." + account)
                     results.append(count > 0 ? "\(domain.title)新增 \(count) 行" : "\(domain.title)已是最新")
                 } catch {
-                    work.rollback()
                     try check(account, automatic: automatic)
                     hasError = true
                     results.append("\(domain.title)未完成，\(Self.description(error))")
@@ -213,8 +204,8 @@ final class ArchiveSyncCoordinator {
         }
     }
 
-    private func syncDomain(_ domain: SonyBackupDomain, records: [ArchiveRecord], account: String,
-                            automatic: Bool, in work: ModelContext) async throws -> Int {
+    private func syncDomain(_ domain: SonyBackupDomain, records: [ArchiveDataWorker.Pending], account: String,
+                            automatic: Bool, in container: ModelContainer) async throws -> Int {
         let token = try await session.validAccessToken()
         try check(account, automatic: automatic)
         let cloud = try await remote.read(domain, token: token)
@@ -228,6 +219,7 @@ final class ArchiveSyncCoordinator {
         guard !records.isEmpty else { return 0 }
         var template: SonyBackupSchema?
         if cloud == nil {
+            let work = ModelContext(container)
             let sessions = try work.fetch(FetchDescriptor<ImportSession>(sortBy: [SortDescriptor(\.importedAt, order: .reverse)]))
             for item in sessions {
                 guard item.schemaOwnerID == nil || item.schemaOwnerID == account,
@@ -238,7 +230,7 @@ final class ArchiveSyncCoordinator {
                 break
             }
         }
-        let rows = records.map { LocalBackupRow(table: String($0.source.split(separator: "/").last ?? ""), json: $0.payloadJSON) }
+        let rows = records.map(\.row)
         let target = directory.appendingPathComponent(account, isDirectory: true)
         let schema = template
         let result = try await Task.detached(priority: .utility) {

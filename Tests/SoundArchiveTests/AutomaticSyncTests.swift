@@ -134,9 +134,12 @@ final class AutomaticSyncTests: XCTestCase {
         XCTAssertEqual(groups.reduce(0) { $0 + $1.count }, 9)
         let owner = try XCTUnwrap(store.currentAccount?.id)
         signIn("B")
-        XCTAssertThrowsError(try sync.claim(recordIDs: ids, accountID: owner, in: context))
+        do {
+            try await sync.claim(recordIDs: ids, accountID: owner, in: context)
+            XCTFail("应拒绝失效的归属请求")
+        } catch ArchiveSyncError.accountChanged, ArchiveSyncError.changed {}
         store.switchTo(owner)
-        try sync.claim(recordIDs: ids, accountID: owner, in: context)
+        try await sync.claim(recordIDs: ids, accountID: owner, in: context)
         await sync.sync(in: context, automatic: false)
         XCTAssertFalse(sync.hasError, sync.message)
         XCTAssertEqual(try rows().filter { $0.syncOwnerID == owner && $0.cloudSyncedAt != nil }.count, 2)
@@ -155,14 +158,17 @@ final class AutomaticSyncTests: XCTestCase {
         let reads = await remote.reads
         XCTAssertEqual(reads, 0)
         let confirmed = Set(try rows().filter { $0.backupDomain == .usage }.map(\.id))
-        XCTAssertThrowsError(try sync.claim(recordIDs: confirmed.union([UUID()]), accountID: owner, in: context))
+        do {
+            try await sync.claim(recordIDs: confirmed.union([UUID()]), accountID: owner, in: context)
+            XCTFail("应拒绝失效的归属请求")
+        } catch ArchiveSyncError.accountChanged, ArchiveSyncError.changed {}
         XCTAssertTrue(try rows().allSatisfy { $0.syncOwnerID == nil })
         // 确认框打开后同设备又出现一条记录，不应扩大已确认的范围。
         let additional = ArchiveRecord(timestamp: .now, category: "使用记录", metric: "duration",
                                        source: "your_headphones.db/yh_use_time", dedupKey: "new-after-dialog")
         context.insert(additional)
         try context.save()
-        try sync.claim(recordIDs: confirmed, accountID: owner, in: context)
+        try await sync.claim(recordIDs: confirmed, accountID: owner, in: context)
         XCTAssertNil(try rows().first { $0.dedupKey == "new-after-dialog" }?.syncOwnerID)
         XCTAssertEqual(try rows().filter { $0.syncOwnerID == owner }.count, confirmed.count)
     }
@@ -231,6 +237,28 @@ final class AutomaticSyncTests: XCTestCase {
         let files = try FileManager.default.contentsOfDirectory(at: folder.appendingPathComponent(owner), includingPropertiesForKeys: nil)
         XCTAssertEqual(files.count, 1)
         XCTAssertEqual(try Data(contentsOf: XCTUnwrap(files.first)), old)
+    }
+
+    func testLargeOwnershipListAndHomeTotals() async throws {
+        for i in 0..<1135 {
+            context.insert(ArchiveRecord(timestamp: Date(timeIntervalSince1970: Double(1700000000 + i * 3600)),
+                                         deviceID: "A", category: "使用记录", metric: "duration", value: 20,
+                                         source: "your_headphones.db/yh_use_time", dedupKey: "large-\(i)"))
+        }
+        try context.save()
+        let worker = ArchiveDataWorker.shared
+        let counts = try await worker.counts(context.container, account: store.currentAccount?.id)
+        XCTAssertEqual(counts, [1135, 0])
+        let groups = try await worker.groups(context.container)
+        XCTAssertEqual(groups.count, 1)
+        let ids = Set(try XCTUnwrap(groups.first).ids)
+        XCTAssertEqual(ids.count, 1135)
+        let totals = try await worker.totals(context.container)
+        XCTAssertEqual(totals.sessionCount, 1135)
+        let owner = try XCTUnwrap(store.currentAccount?.id)
+        try await sync.claim(recordIDs: ids, accountID: owner, in: context)
+        let after = try await worker.counts(context.container, account: owner)
+        XCTAssertEqual(after, [0, 1135])
     }
 
     func testSQLiteConflictCannotReplaceAnExistingRow() throws {

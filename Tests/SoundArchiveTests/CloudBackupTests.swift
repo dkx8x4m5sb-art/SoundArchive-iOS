@@ -146,7 +146,8 @@ final class CloudBackupTests: XCTestCase {
         try realm.writeCopy(to: copyURL, encryptionKey: nil)
         let data = try Data(contentsOf: copyURL)
 
-        let importer = CloudRealmImporter()
+        XCTAssertEqual(CloudBackupImportService.format(of: data), .realm)
+        let importer = CloudBackupImportService()
         let first = try importer.importData(data, mediaKey: "yh_backup_file", into: context)
         // sl log 行产出压力 + 聆听时长 2 条；sl device / yh device 各 1 条设备档案；
         // yh use time 1 条；usage day 1 条，共 6 条。

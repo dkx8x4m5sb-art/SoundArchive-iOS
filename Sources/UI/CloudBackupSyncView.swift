@@ -251,12 +251,8 @@ struct CloudBackupSyncView: View {
             let data = try await client.download(key: media.key, accessToken: token)
             try Task.checkCancellation()
             guard session.currentAccount?.id == account else { throw ArchiveSyncError.accountChanged }
-            let report = try CloudBackupImportService().importData(data, mediaKey: media.key, into: context)
-            context.insert(ImportSession(sourceName: "云端备份 · \(media.displayName)",
-                                         recordCount: report.inserted,
-                                         duplicateCount: report.duplicates,
-                                         warnings: report.warnings))
-            try context.save()
+            let report = try await ArchiveImportWorker.shared.restore(data, key: media.key,
+                                                                      title: media.displayName, container: context.container)
             outcome = CloudSyncOutcome(key: media.key, title: media.displayName,
                                        inserted: report.inserted, duplicates: report.duplicates,
                                        devices: report.devices, error: nil)

@@ -5,7 +5,7 @@ struct ArchiveSyncView: View {
     @Environment(\.modelContext) private var context
     @State private var sync = ArchiveSyncCoordinator.shared
     @State private var session = SonySessionStore.shared
-    @Query(filter: #Predicate<ArchiveRecord> { $0.cloudSyncedAt == nil }) private var waiting: [ArchiveRecord]
+    @State private var counts: [Int]?
 
     var body: some View {
         List {
@@ -17,7 +17,7 @@ struct ArchiveSyncView: View {
                     } label: {
                         LabeledContent("当前账号", value: account.label.isEmpty ? "Sony 账号" : account.label)
                     }
-                    LabeledContent("待上传", value: "\(pending(account.id)) 条")
+                    LabeledContent("待上传", value: counts.map { "\($0[1]) 条" } ?? "—")
                     if let date = sync.lastSuccess(for: account.id) {
                         LabeledContent("最近同步", value: ArchiveFormat.dayTime(date))
                     }
@@ -46,7 +46,7 @@ struct ArchiveSyncView: View {
                 NavigationLink {
                     ArchiveOwnershipView()
                 } label: {
-                    LabeledContent("确认历史记录归属", value: "\(waiting.filter { ArchiveOwnershipGroup.key($0) != nil }.count) 条")
+                    LabeledContent("确认历史记录归属", value: counts.map { "\($0[0]) 条" } ?? "—")
                 }
                 .disabled(!session.isSignedIn || sync.busy)
             } footer: {
@@ -66,14 +66,17 @@ struct ArchiveSyncView: View {
         }
         .navigationTitle("云端同步")
         .navigationBarTitleDisplayMode(.inline)
+        .task(id: (session.currentAccount?.id ?? "") + (sync.busy ? "-busy" : "-ready")) {
+            guard !sync.busy else { return }
+            counts = nil
+            let value = try? await ArchiveDataWorker.shared.counts(context.container, account: session.currentAccount?.id)
+            if !Task.isCancelled { counts = value }
+        }
         .onChange(of: sync.enabled) { _, value in
             if value { Task { await sync.sync(in: context) } }
         }
     }
 
-    private func pending(_ id: String) -> Int {
-        waiting.lazy.filter { $0.syncOwnerID == id && $0.backupDomain != nil }.count
-    }
 }
 
 private struct ArchiveOwnershipView: View {
@@ -81,9 +84,8 @@ private struct ArchiveOwnershipView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var sync = ArchiveSyncCoordinator.shared
     @State private var session = SonySessionStore.shared
-    @Query(filter: #Predicate<ArchiveRecord> { $0.syncOwnerID == nil && $0.cloudSyncedAt == nil })
-    private var records: [ArchiveRecord]
-    @Query private var devices: [ArchiveDevice]
+    @State private var groups: [ArchiveOwnershipGroup] = []
+    @State private var loading = true
     @State private var selected = Set<ArchiveOwnershipGroup.Key>()
     @State private var confirming = false
     @State private var confirmedAccount: String?
@@ -91,11 +93,14 @@ private struct ArchiveOwnershipView: View {
     @State private var failure: String?
 
     var body: some View {
-        let groups = ArchiveOwnershipGroup.unassigned(records, devices: devices)
         let count = groups.filter { selected.contains($0.id) }.reduce(0) { $0 + $1.count }
         let accountName = session.accountLabel.isEmpty ? "当前 Sony 账号" : session.accountLabel
         List {
-            if groups.isEmpty {
+            if loading {
+                ProgressView("正在整理历史记录…")
+            } else if groups.isEmpty, let failure {
+                Text(failure)
+            } else if groups.isEmpty {
                 ContentUnavailableView("没有待确认的记录", systemImage: "checkmark.circle")
             } else {
                 Section {
@@ -127,10 +132,7 @@ private struct ArchiveOwnershipView: View {
                 Section {
                     Button("确认归属并同步 \(count) 条") {
                         confirmedAccount = session.currentAccount?.id
-                        confirmedRows = Set(records.compactMap { record in
-                            guard let key = ArchiveOwnershipGroup.key(record), selected.contains(key) else { return nil }
-                            return record.id
-                        })
+                        confirmedRows = Set(groups.filter { selected.contains($0.id) }.flatMap(\.ids))
                         confirming = !confirmedRows.isEmpty
                     }.disabled(count == 0 || sync.busy || !session.isSignedIn)
                     if let failure { Text(failure).foregroundStyle(.secondary).font(.footnote) }
@@ -138,6 +140,19 @@ private struct ArchiveOwnershipView: View {
             }
         }
         .navigationTitle("历史记录归属")
+        .task(id: session.currentAccount?.id) {
+            loading = true
+            failure = nil
+            do {
+                let result = try await ArchiveDataWorker.shared.groups(context.container)
+                guard !Task.isCancelled else { return }
+                groups = result
+            } catch {
+                guard !Task.isCancelled else { return }
+                failure = "未能读取历史记录，请返回重试。"
+            }
+            loading = false
+        }
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: session.currentAccount?.id) { _, _ in
             selected.removeAll()
@@ -148,11 +163,15 @@ private struct ArchiveOwnershipView: View {
         .confirmationDialog("将 \(confirmedRows.count) 条记录归入 \(accountName) 并上传？", isPresented: $confirming, titleVisibility: .visible) {
             Button("确认归属并上传") {
                 guard let account = confirmedAccount, account == session.currentAccount?.id else { return }
-                do {
-                    try sync.claim(recordIDs: confirmedRows, accountID: account, in: context)
-                    Task { await sync.sync(in: context, automatic: false) }
-                    dismiss()
-                } catch { failure = "未能确认归属，请重新检查当前账号和本机记录。" }
+                let ids = confirmedRows
+                Task {
+                    do {
+                        try await sync.claim(recordIDs: ids, accountID: account, in: context)
+                        guard session.currentAccount?.id == account else { return }
+                        dismiss()
+                        await sync.sync(in: context, automatic: false)
+                    } catch { failure = "未能确认归属，请重新检查当前账号和本机记录。" }
+                }
             }
             Button("取消", role: .cancel) {}
         } message: {

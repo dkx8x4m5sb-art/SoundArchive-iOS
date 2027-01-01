@@ -63,11 +63,11 @@ struct ListeningReportView: View {
                     Button { offset += 1 } label: {
                         Image(systemName: "chevron.right").frame(width: 44, height: 44)
                     }.disabled(offset >= 0).accessibilityLabel("下一时段")
-                }.padding(.vertical, -8)
+                }.buttonStyle(.borderless)
                 ListeningTrend(report: report)
-                    .id(selection)
+
+                Divider()
                 if !report.recent.isEmpty {
-                    Divider()
                     DisclosureGroup("最近的使用时段") {
                         ForEach(report.recent) { session in
                             VStack(alignment: .leading, spacing: 4) {
@@ -79,12 +79,16 @@ struct ListeningReportView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.vertical, 5)
                         }
-                    }.font(.subheadline)
+                    }.font(.subheadline).buttonStyle(.borderless)
+                } else {
+                    Text("没有使用时段").font(.subheadline).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else {
                 ProgressView().frame(height: 230)
             }
         }
+        .buttonStyle(.borderless)
         .padding(18)
         .frostedCard(cornerRadius: 24)
         .onChange(of: range) { _, _ in offset = 0 }
@@ -117,11 +121,11 @@ struct ListeningReportView: View {
 
 struct ListeningTrend: View {
     let report: ListeningReport
-    @State private var selection: Int?
+    @State private var selection: String?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var point: ListeningReport.Bucket? {
-        guard let selection, report.points.indices.contains(selection) else { return nil }
+        guard let raw = selection, let selection = Int(raw), report.points.indices.contains(selection) else { return nil }
         return report.points[selection]
     }
     private var ticks: [Int] {
@@ -142,15 +146,12 @@ struct ListeningTrend: View {
             HStack(spacing: 6) {
                 Image(systemName: point == nil ? "calendar" : "chart.bar.fill")
                     .foregroundStyle(Color.accentColor)
-                Text(caption).foregroundStyle(.secondary)
+                Text(caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.75)
             }.font(.footnote)
 
-            if report.minutes > 0 {
-                chart
-            } else {
-                ContentUnavailableView("这段时间没有使用记录", systemImage: "headphones")
-                    .frame(minHeight: 140)
-            }
+            chart
+                .onChange(of: report.start) { _, _ in selection = nil }
+                .onChange(of: report.range) { _, _ in selection = nil }
             Divider()
             let layout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
@@ -165,18 +166,18 @@ struct ListeningTrend: View {
 
     private var chart: some View {
         Chart(report.points) { item in
-            BarMark(x: .value("时段", item.id), y: .value("时长", item.minutes), width: .ratio(0.68))
+            BarMark(x: .value("时段", String(item.id)), y: .value("时长", item.minutes), width: .ratio(0.68))
                 .cornerRadius(report.range == .month ? 2 : 5)
                 .foregroundStyle(Color.accentColor.opacity(point == nil || point?.id == item.id ? 1 : 0.22).gradient)
                 .accessibilityLabel(longDate(item.start))
                 .accessibilityValue(ArchiveFormat.minutes(item.minutes))
         }
-        .chartXScale(domain: -0.5...(Double(report.points.count) - 0.5))
+        .chartXScale(domain: report.points.map { String($0.id) })
         .chartXAxis {
-            AxisMarks(values: ticks) { value in
+            AxisMarks(values: ticks.map { String($0) }) { value in
                 AxisValueLabel(centered: false) {
-                    if let index = value.as(Int.self), report.points.indices.contains(index) {
-                        Text(shortDate(report.points[index].start)).font(.caption2)
+                    if let raw = value.as(String.self), let index = Int(raw), report.points.indices.contains(index) {
+                        Text(shortDate(report.points[index].start)).font(.caption2).fixedSize()
                     }
                 }
             }
@@ -204,7 +205,7 @@ struct ListeningTrend: View {
         if let peak = report.peak, peak.minutes > 0 {
             return "\(longDate(peak.start)) 最多，使用 \(ArchiveFormat.minutes(peak.minutes))"
         }
-        return "已选时段合计"
+        return "这段时间没有使用记录"
     }
 
     private func longDate(_ date: Date) -> String {

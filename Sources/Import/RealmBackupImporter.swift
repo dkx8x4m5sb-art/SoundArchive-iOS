@@ -38,7 +38,6 @@ enum CloudBackupImportError: LocalizedError {
 /// 只读打开下载到临时目录的副本，不修改云端或原始备份。云端 Realm 表名带 `class_` 前缀，
 /// 字段为驼峰命名；这里统一转为蛇形命名后沿用与本地 SQLite 导入一致的指标口径。
 /// 去重键包含 `mediaKey` 与表名，重复同步同一份云端备份不会重复入库。
-@MainActor
 final class CloudRealmImporter {
     private let maxRowsPerTable = 50_000
 
