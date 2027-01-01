@@ -59,12 +59,15 @@ final class SpatialLab {
     private(set) var probing = false
     @ObservationIgnored private var probeTask: Task<Void, Never>?
 
+    @ObservationIgnored private var previousServices = ServiceComparison()
+
     // 只订阅运动数据，不启动音频会话，避免中断外部播放器。
     func probe() {
         guard !active, !probing, !loading, output != nil else {
             diagnostic = "请先连接耳机，并在控制中心选择它作为输出。"
             return
         }
+        let route = output?.uid ?? ""
         probing = true
         diagnostic = "正在检测，请缓慢左右转头…"
         probeTask = Task {
@@ -72,7 +75,11 @@ final class SpatialLab {
             let sony = SonyHeadphoneController.shared
             defer {
                 let report = sony.endMotionAudit()
-                if !Task.isCancelled { diagnostic += "\n" + feed.details + "\n" + report }
+                if !Task.isCancelled, output?.uid == route {
+                    diagnostic += "\n" + feed.details + "\n" + report
+                    let delta = previousServices.compare(route: route, services: feed.services)
+                    if !delta.isEmpty { diagnostic += "\n" + delta }
+                }
                 feed.stop()
                 probing = false
                 probeTask = nil

@@ -1,0 +1,62 @@
+import XCTest
+import SwiftUI
+import UIKit
+@testable import SoundArchive
+
+final class ForegroundAndGATTTests: XCTestCase {
+    @MainActor func testBackgroundSnapshotDoesNotChangeAppearance() {
+        XCTAssertEqual(SceneAppearance.resolve(.light, active: false, previous: .dark), .dark)
+        XCTAssertEqual(SceneAppearance.resolve(.dark, active: false, previous: .light), .light)
+        XCTAssertEqual(SceneAppearance.resolve(.unspecified, active: true, previous: .dark), .dark)
+        XCTAssertNil(SceneAppearance.resolve(.unspecified, active: true, previous: nil))
+    }
+
+    @MainActor func testForegroundFollowsBothDirections() {
+        XCTAssertEqual(SceneAppearance.resolve(.dark, active: true, previous: .light), .dark)
+        XCTAssertEqual(SceneAppearance.resolve(.light, active: true, previous: .dark), .light)
+    }
+
+    func testGATTRequiresAvailabilityAndReadback() {
+        var control = SonyGATTControl()
+        XCTAssertNil(control.request(true))
+        control.receive([0xB7, 0x10, 1])
+        control.receive([0xB3, 0x10, 1])
+        XCTAssertNil(control.request(true))
+        control.receive([0xB3, 0x10, 0])
+        XCTAssertNil(control.request(false))
+        XCTAssertEqual(control.request(true), [0xB8, 0x10, 0])
+        XCTAssertNil(control.request(true))
+        XCTAssertFalse(control.beginWrite([0xB8, 0x10, 1]))
+        XCTAssertTrue(control.beginWrite([0xB8, 0x10, 0]))
+        XCTAssertFalse(control.beginWrite([0xB8, 0x10, 0]))
+        control.receive([0xB9, 0x10, 0])
+        XCTAssertEqual(control.pending, true)
+        control.receive([0xB7, 0x10, 0])
+        XCTAssertNil(control.pending)
+        XCTAssertEqual(control.enabled, true)
+        XCTAssertEqual(control.request(false), [0xB8, 0x10, 1])
+        control.expire()
+        XCTAssertNil(control.enabled)
+        XCTAssertFalse(control.canChange)
+        XCTAssertFalse(control.beginWrite([0xB8, 0x10, 1]))
+    }
+
+    func testGATTNoWriteAfterAvailabilityChanges() {
+        var control = SonyGATTControl()
+        control.receive([0xB7, 0x10, 1])
+        control.receive([0xB3, 0x10, 0])
+        _ = control.request(true)
+        control.receive([0xB5, 0x10, 1])
+        XCTAssertFalse(control.beginWrite([0xB8, 0x10, 0]))
+    }
+
+    func testServiceDifferencesOnlyForSameRouteAndSuccessfulDiscovery() {
+        var history = ServiceComparison()
+        XCTAssertEqual(history.compare(route: "one", services: ["180A","FE2C"]), "")
+        XCTAssertEqual(history.compare(route: "one", services: []), "")
+        let result = history.compare(route: "one", services: ["180A","1812"])
+        XCTAssertTrue(result.contains("新增服务 · 1812"))
+        XCTAssertTrue(result.contains("消失服务 · FE2C"))
+        XCTAssertEqual(history.compare(route: "two", services: ["FE03"]), "")
+    }
+}

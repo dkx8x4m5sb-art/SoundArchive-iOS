@@ -2,6 +2,7 @@ import Foundation
 import ExternalAccessory
 import Observation
 import UIKit
+import AVFAudio
 
 /// 自动重连策略（纯值类型，便于单元测试）。
 struct AutoReconnectPolicy: Sendable, Equatable {
@@ -367,6 +368,9 @@ final class SonyHeadphoneController {
         batteryPoll = nil
         transport = MDRTransport()
         motionAudit = nil
+        gattTimeout?.cancel()
+        gatt = SonyGATTControl()
+        gattRoute = nil
         motionCounts = nil
         functions = nil
         settingTimer?.cancel()
@@ -636,7 +640,33 @@ final class SonyHeadphoneController {
     @ObservationIgnored private var motionCounts: [String:Int]?
     @ObservationIgnored private var motionAudit: MDRMotionAudit?
 
+    private(set) var gatt = SonyGATTControl()
+    @ObservationIgnored private var gattTimeout: Task<Void, Never>?
+    @ObservationIgnored private var gattRoute: String?
+
+    private var matchingRoute: String? {
+        guard state.isConnected, session != nil, displayName == SonyModel.xm5,
+              let port = AVAudioSession.sharedInstance().currentRoute.outputs.first,
+              [.bluetoothA2DP, .bluetoothLE].contains(port.portType), !port.uid.isEmpty,
+              SonyModel.name(port.portName) == displayName || port.portName == connectedName else { return nil }
+        return port.uid
+    }
+
+    func changeGATT(to target: Bool, route: String) {
+        guard matchingRoute == route, gattRoute == route, functions?.contains(0xB2) == true,
+              motionCounts == nil, let packet = gatt.request(target) else { return }
+        gattTimeout?.cancel()
+        gattTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            self?.gatt.expire()
+        }
+        send(packet)
+    }
+
     func beginMotionAudit(output: String) {
+        guard gatt.pending == nil else { return }
+        gatt = SonyGATTControl()
+        gattRoute = matchingRoute
         guard state.isConnected, session != nil, displayName == SonyModel.xm5,
               SonyModel.name(output) == displayName || output == connectedName else { return }
         motionCounts = [:]
@@ -701,6 +731,10 @@ final class SonyHeadphoneController {
             // 不提供功能表的旧固件仍可按型号回退查询。
             if functions == nil { refreshBattery() }
             return
+        }
+        if gattRoute != nil, functions?.contains(0xB2) == true {
+            gatt.receive(frame.payload)
+            if gatt.pending == nil { gattTimeout?.cancel() }
         }
         motionAudit?.receive(frame.payload)
         for reply in settings.receive(frame.payload) { send(reply) }
@@ -777,6 +811,15 @@ final class SonyHeadphoneController {
 
     private func sendNext() {
         while let packet = transport.begin() {
+            if packet.payload.starts(with: [0xB8, 0x10]) {
+                guard let gattRoute, matchingRoute == gattRoute, gatt.beginWrite(packet.payload) else {
+                    transport.discardUnsent()
+                    gatt.expire()
+                    continue
+                }
+                transport.append([0xB6, 0x10])
+                transport.append([0xB2, 0x10])
+            }
             if packet.payload.first == 0x58 {
                 guard let id = equalizer.pending, equalizer.matchesPending(packet.payload) else {
                     transport.discardUnsent()

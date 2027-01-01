@@ -151,6 +151,7 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
     @MainActor private var link: SonyMotionLink?
     @MainActor private var selector = MotionSelector()
     @MainActor var usingHID: Bool { selector.usingHID }
+    @MainActor var services: [String] { link?.services ?? [] }
     @MainActor var details: String {
         guard let link else { return summary }
         return summary + "\n蓝牙 · " + link.status + "\n查找 · " + link.lookup + "\n公开服务 · " +

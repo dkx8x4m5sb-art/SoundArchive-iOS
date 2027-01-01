@@ -215,9 +215,10 @@ final class SonyMotionLink: NSObject, @preconcurrency CBCentralManagerDelegate, 
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard error == nil else { status = "蓝牙服务读取失败，请重新连接"; return }
         let list = peripheral.services ?? []
         services = list.map { $0.uuid.uuidString }.sorted()
-        guard error == nil, let hid = list.first(where: { $0.uuid == CBUUID(string:"1812") }) else {
+        guard let hid = list.first(where: { $0.uuid == CBUUID(string:"1812") }) else {
             status = "未公开 HID 头追服务"
             return
         }

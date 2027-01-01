@@ -54,3 +54,70 @@ struct MDRMotionAudit {
         return rows.joined(separator: "\n")
     }
 }
+
+/// 用户确认后才允许一次设置请求。ACK 只表示传输成功，最终状态必须由参数回读确认。
+struct SonyGATTControl {
+    private(set) var available: Bool?
+    private(set) var enabled: Bool?
+    private(set) var pending: Bool?
+    private(set) var sent = false
+    private(set) var message = ""
+
+    var canChange: Bool { available == true && enabled != nil && pending == nil }
+
+    mutating func receive(_ payload: [UInt8]) {
+        guard payload.count == 3, payload[1] == 0x10, payload[2] <= 1 else { return }
+        switch payload[0] {
+        case 0xB3, 0xB5:
+            available = payload[2] == 0
+        case 0xB7, 0xB9:
+            enabled = payload[2] == 0
+            if let pending, sent, payload[0] == 0xB7 {
+                message = enabled == pending ? "耳机已确认，重新检测可查看服务变化。" : "耳机回读与请求不一致，请重新检测。"
+                self.pending = nil
+                sent = false
+            }
+        default: break
+        }
+    }
+
+    mutating func request(_ target: Bool) -> [UInt8]? {
+        guard canChange, enabled != target else { return nil }
+        pending = target
+        message = "等待耳机回读…"
+        return [0xB8, 0x10, target ? 0 : 1]
+    }
+
+    mutating func beginWrite(_ payload: [UInt8]) -> Bool {
+        guard let pending, !sent, available == true, enabled != pending,
+              payload == [0xB8, 0x10, pending ? 0 : 1] else { return false }
+        sent = true
+        return true
+    }
+
+    mutating func expire() {
+        guard pending != nil else { return }
+        pending = nil
+        sent = false
+        enabled = nil
+        message = "未确认 GATT 开关状态，请重新连接后检测。"
+    }
+}
+
+struct ServiceComparison {
+    private var previous: Set<String> = []
+    private var output = ""
+
+    mutating func compare(route: String, services: [String]) -> String {
+        guard !route.isEmpty, !services.isEmpty else { return "" }
+        let current = Set(services)
+        defer { previous = current; output = route }
+        guard route == output else { return "" }
+        let added = current.subtracting(previous).sorted()
+        let removed = previous.subtracting(current).sorted()
+        var lines = [String]()
+        if !added.isEmpty { lines.append("新增服务 · " + added.joined(separator: "、")) }
+        if !removed.isEmpty { lines.append("消失服务 · " + removed.joined(separator: "、")) }
+        return lines.isEmpty ? "与上次相比，公开服务未变化。" : lines.joined(separator: "\n")
+    }
+}

@@ -13,6 +13,8 @@ struct ExternalListening: View {
     let lab: SpatialLab
     @State private var controller = SonyHeadphoneController.shared
     @State private var selected: MDREqPreset?
+    @State private var change: GATTChange?
+    private struct GATTChange { let target: Bool; let route: String }
     @State private var restoring = false
     @AppStorage("SpatialLab.eqReturn.v1") private var saved = [String:Int]().encodedEQ
     private var eq: HeadphoneEqualizer { controller.equalizer }
@@ -44,6 +46,32 @@ struct ExternalListening: View {
         }
     }
 
+    @ViewBuilder private func gattControls(route: String) -> some View {
+        let state = controller.gatt
+        if let enabled = state.enabled {
+            Button {
+                change = GATTChange(target: !enabled, route: route)
+            } label: {
+                LabeledContent("Sony GATT 连接", value: enabled ? "已开启" : "已关闭")
+            }
+            .disabled(!state.canChange || lab.loading)
+            .confirmationDialog("更改耳机的 GATT 设置？", isPresented: Binding(
+                get: { change != nil }, set: { if !$0 { change = nil } }), presenting: change) { choice in
+                Button(choice.target ? "开启 Sony GATT" : "关闭 Sony GATT") {
+                    guard device == choice.route, !lab.active, !lab.probing,
+                          controller.gatt.enabled == !choice.target else { return }
+                    controller.changeGATT(to: choice.target, route: choice.route)
+                }
+                Button("取消", role: .cancel) {}
+            } message: { _ in
+                Text("此设置会保留在耳机中，可能断开连接或影响语音助手、触控和音质选项。开启不保证能获得头追。重新连接并检测后可在这里切回原设置。")
+            }
+        }
+        if !state.message.isEmpty {
+            Text(state.message).font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
     var body: some View {
         Section {
             LabeledContent("音频输出", value: lab.outputName)
@@ -65,11 +93,14 @@ struct ExternalListening: View {
             }
             Button(lab.probing ? "检测中，请左右转头…" : "检测耳机传感器直连", systemImage: "gyroscope") {
                 lab.probe()
-            }.disabled(lab.probing || lab.active || lab.loading)
+            }.disabled(lab.probing || lab.active || lab.loading || controller.gatt.pending != nil)
             Text("检测时会通过已连接的 WF-1000XM5 控制通道读取蓝牙连接和传感器优化状态，不更改这两项设置。")
                 .font(.footnote).foregroundStyle(.secondary)
+            if let device, !lab.probing, !lab.active {
+                gattControls(route: device)
+            }
             if !lab.diagnostic.isEmpty && !lab.active {
-                Text(lab.diagnostic).font(.footnote).textSelection(.enabled)
+                Text("上次检测\n" + lab.diagnostic).font(.footnote).textSelection(.enabled)
                 if !lab.probing { ShareLink("分享脱敏检测结果", item: lab.diagnostic) }
             }
             DisclosureGroup("耳机硬件 EQ 试听") {
