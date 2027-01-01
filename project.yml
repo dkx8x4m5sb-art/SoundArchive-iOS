@@ -36,6 +36,8 @@ targets:
         UISupportedExternalAccessoryProtocols:
           - jp.co.sony.songpal.mdr.link2
           - jp.co.sony.songpal.mdr.link
+        NSCameraUsageDescription: 空间音频实验室通过前置摄像头在本机估算头部转角，让试听声源保持固定。不保存或上传画面与面部数据。
+        NSMotionUsageDescription: 空间音频实验室使用兼容耳机的运动数据，让试听声场随头部转动实时调整。
         NSAppleMusicUsageDescription: 经你允许，记录使用耳机时系统音乐播放器的曲名、歌手与实际播放时长，供本机使用报告分析。
         NSBluetoothAlwaysUsageDescription: 用于连接 Sony 耳机并读取电量、降噪状态或切换降噪模式。
         NSBluetoothPeripheralUsageDescription: 用于连接 Sony 耳机并读取电量、降噪状态或切换降噪模式。
@@ -49,7 +51,7 @@ targets:
         SWIFT_VERSION: "6.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         IPHONEOS_DEPLOYMENT_TARGET: "26.0"
-        MARKETING_VERSION: "0.8.0"
+        MARKETING_VERSION: "0.9.0"
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Sound Archive
@@ -77,7 +79,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.dkx8x4m5sb.soundarchive.tests
         SWIFT_VERSION: "6.0"
         IPHONEOS_DEPLOYMENT_TARGET: "26.0"
-        MARKETING_VERSION: "0.8.0"
+        MARKETING_VERSION: "0.9.0"
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGN_STYLE: Automatic

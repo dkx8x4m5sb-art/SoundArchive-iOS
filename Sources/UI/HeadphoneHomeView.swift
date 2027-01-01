@@ -25,6 +25,19 @@ struct HeadphoneHomeView: View {
                 } else {
                     accessoriesCard
                 }
+                NavigationLink {
+                    SpatialLabView()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "waveform.circle.fill").font(.title).foregroundStyle(Color.accentColor)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("空间音频实验室").font(.headline)
+                            Text("动态头部追踪试听").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+                    }.padding(18).frostedCard(cornerRadius: 22)
+                }.buttonStyle(.plain)
                 HomeUsageCard(onOpenUsage: onOpenUsage)
                 connectionCard
             }
