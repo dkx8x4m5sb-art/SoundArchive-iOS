@@ -364,3 +364,46 @@ extension SpatialLabTests {
         XCTAssertEqual(filter.projected(latency: 0.2).yaw, 0)
     }
 }
+
+extension SpatialLabTests {
+    func testMotionFailoverAndRecovery() {
+        var selector = MotionSelector()
+        func frame(_ time: Double, _ epoch: UInt8? = nil) -> PoseSample {
+            PoseSample(time: time, pose: HeadPose(), epoch: epoch)
+        }
+        XCTAssertNotNil(selector.read(coreMotion: frame(1), bluetooth: nil, now: 1))
+        for t in [1.40, 1.43] {
+            XCTAssertNil(selector.read(coreMotion: frame(1), bluetooth: frame(t, 7), now: t))
+        }
+        XCTAssertEqual(selector.read(coreMotion: nil, bluetooth: frame(1.47, 7), now: 1.47)?.epoch, 7)
+        XCTAssertTrue(selector.usingHID)
+        for t in [1.94, 1.96] {
+            XCTAssertNil(selector.read(coreMotion: frame(t), bluetooth: frame(1.47, 7), now: t))
+        }
+        XCTAssertNotNil(selector.read(coreMotion: frame(1.98), bluetooth: nil, now: 1.98))
+        XCTAssertFalse(selector.usingHID)
+    }
+
+    func testMotionRejectsStaleAndDuplicateSamples() {
+        var selector = MotionSelector()
+        let old = PoseSample(time: 1, pose: HeadPose())
+        let bad = PoseSample(time: 2, pose: HeadPose(yaw: .nan))
+        XCTAssertNil(selector.read(coreMotion: old, bluetooth: bad, now: 2))
+        let current = PoseSample(time: 2, pose: HeadPose(), epoch: 1)
+        XCTAssertNotNil(selector.read(coreMotion: nil, bluetooth: current, now: 2))
+        XCTAssertNil(selector.read(coreMotion: nil, bluetooth: current, now: 2.01))
+        XCTAssertTrue(selector.usingHID)
+    }
+
+    func testDropoutSlewAndReturn() {
+        var recovery = PoseRecovery()
+        let turned = HeadPose(yaw: 90, pitch: -30, roll: 6)
+        XCTAssertEqual(recovery.step(turned, now: 1), turned)
+        XCTAssertEqual(recovery.step(nil, now: 1.5).yaw, 86.4, accuracy: 0.001)
+        for i in 1...60 { _ = recovery.step(nil, now: 1.5 + 0.02 * Double(i)) }
+        XCTAssertEqual(recovery.step(nil, now: 2.72), HeadPose())
+        XCTAssertEqual(recovery.step(turned, now: 2.74).yaw, 4.8, accuracy: 0.001)
+        for i in 1...20 { _ = recovery.step(turned, now: 2.74 + 0.02 * Double(i)) }
+        XCTAssertEqual(recovery.step(HeadPose(), now: 3.16), HeadPose())
+    }
+}

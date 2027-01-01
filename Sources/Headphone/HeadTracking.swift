@@ -38,7 +38,7 @@ struct TrackingFilter {
               value.time > (latest?.time ?? -1) else { return false }
         if let latest, latest.epoch != value.epoch { self = TrackingFilter() }
         let dt = value.time - (latest?.time ?? value.time)
-        if dt > 0.45 { count = 0; frequency = 0 }
+        if dt > 0.45 { count = 0; frequency = 0; velocity = 0 }
         if dt > 0 && dt < 0.45 {
             let rate = min(240, 1 / dt)
             frequency = Int((frequency == 0 ? rate : Double(frequency) * 0.85 + rate * 0.15).rounded())
@@ -73,6 +73,71 @@ struct TrackingFilter {
     }
 }
 
+/// 两条通道独立检查时间戳。仅在当前通道中断且另一条有连续新帧时切换。
+struct MotionSelector {
+    private struct Stream {
+        var time = -Double.infinity
+        var arrival = -Double.infinity
+        var count = 0
+        mutating func update(_ frame: PoseSample?, now: Double) -> PoseSample? {
+            guard let frame, frame.time.isFinite, frame.time > time,
+                  frame.pose.yaw.isFinite, frame.pose.pitch.isFinite, frame.pose.roll.isFinite,
+                  now - frame.time <= 0.45, frame.time <= now + 0.05 else { return nil }
+            if now - arrival > 0.45 || frame.time - time > 0.45 { count = 0 }
+            count += 1
+            time = frame.time
+            arrival = now
+            return frame
+        }
+    }
+    private var core = Stream()
+    private var hid = Stream()
+    private(set) var usingHID = false
+    private var selected = false
+
+    func coreSilent(at now: Double) -> Bool { now - core.arrival > 0.45 }
+
+    mutating func read(coreMotion: PoseSample?, bluetooth: PoseSample?, now: Double) -> PoseSample? {
+        let a = core.update(coreMotion, now: now)
+        let b = hid.update(bluetooth, now: now)
+        if !selected {
+            guard a != nil || b != nil else { return nil }
+            selected = true
+            usingHID = b != nil
+        } else if usingHID {
+            if now - hid.arrival > 0.45 && core.count >= 3 && a != nil { usingHID = false }
+        } else if coreSilent(at: now) && hid.count >= 3 && b != nil {
+            usingHID = true
+        }
+        return usingHID ? b : a
+    }
+}
+
+/// 失去姿态后逐渐回正。恢复时限制单帧变化，避免坐标系重新校准造成声场跳变。
+struct PoseRecovery {
+    private var recovering = false
+    private var previous = HeadPose()
+    private var last: Double?
+
+    mutating func step(_ target: HeadPose?, now: Double) -> HeadPose {
+        let dt = min(0.04, max(0, now - (last ?? now)))
+        last = now
+        if target == nil { recovering = true }
+        let destination = target ?? HeadPose()
+        guard recovering else { previous = destination; return destination }
+        let limit = dt * (target == nil ? 90 : 240)
+        func advance(_ value: Double, _ end: Double) -> Double {
+            let delta = HeadPose.wrap(end - value)
+            return abs(delta) <= limit ? end : HeadPose.wrap(value + min(limit, max(-limit, delta)))
+        }
+        previous = HeadPose(yaw: advance(previous.yaw, destination.yaw),
+                            pitch: advance(previous.pitch, destination.pitch),
+                            roll: advance(previous.roll, destination.roll))
+        if target != nil && previous == destination { recovering = false }
+        return previous
+    }
+}
+
 /// Core Motion 在非主队列推送，主线程只取最新一帧。停止后迟到的回调不会进入新会话。
 final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecked Sendable {
     private struct State: Sendable {
@@ -84,7 +149,8 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
     private let manager = CMHeadphoneMotionManager()
     private let queue = OperationQueue()
     @MainActor private var link: SonyMotionLink?
-    @MainActor private(set) var usingHID = false
+    @MainActor private var selector = MotionSelector()
+    @MainActor var usingHID: Bool { selector.usingHID }
     @MainActor var details: String {
         guard let link else { return summary }
         return summary + "\n蓝牙 · " + link.status + "\n公开服务 · " +
@@ -92,7 +158,6 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
     }
     private var polling = false
     private var began = 0.0
-    private var received = false
     private var lastAttempt = -1.0
     @MainActor var summary: String {
         let mode = polling ? "轮询" : "回调"
@@ -158,15 +223,11 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
     @MainActor func read() throws -> PoseSample? {
         let status = CMHeadphoneMotionManager.authorizationStatus()
         if status == .restricted || status == .denied { throw LabError.deniedMotion }
-        if let sample = link?.latest, !received || usingHID {
-            usingHID = true
-            return sample
-        }
-        if usingHID { return nil }
+        let now = ProcessInfo.processInfo.systemUptime
         let snapshot = state.withLock { $0 }
         if snapshot.disconnected && link == nil { throw LabError.noMotion }
         let elapsed = ProcessInfo.processInfo.systemUptime - began
-        if !polling && !received && (elapsed >= 2.5 || snapshot.failed) {
+        if !polling && selector.coreSilent(at: now) && (elapsed >= 2.5 || snapshot.failed) {
             manager.stopDeviceMotionUpdates()
             polling = true
             requestUpdates()
@@ -175,15 +236,13 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
             retryIfAvailable()
             lastAttempt = elapsed
         }
-        if polling {
-            guard let motion = manager.deviceMotion else { return nil }
-            return PoseSample(time: motion.timestamp,
+        var frame = polling || snapshot.disconnected || snapshot.failed ? nil : snapshot.sample
+        if polling, let motion = manager.deviceMotion {
+            frame = PoseSample(time: motion.timestamp,
                               pose: HeadPose(yaw: -motion.attitude.yaw * 180 / .pi,
                                              pitch: motion.attitude.pitch * 180 / .pi, roll: motion.attitude.roll * 180 / .pi))
         }
-        if snapshot.failed { throw LabError.noMotion }
-        if snapshot.sample != nil { received = true }
-        return snapshot.sample
+        return selector.read(coreMotion: frame, bluetooth: link?.latest, now: now)
     }
 
     @MainActor func stop() {

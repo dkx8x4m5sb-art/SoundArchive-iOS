@@ -331,6 +331,8 @@ final class SpatialLab {
         try Task.checkCancellation()
     }
 
+    @ObservationIgnored private var recovery = PoseRecovery()
+
     private func followPose() async throws {
         var last = ProcessInfo.processInfo.systemUptime
         var lastUI = last
@@ -342,7 +344,8 @@ final class SpatialLab {
                 if let sample, filter.accept(sample) {
                     last = now
                     motionPath = motion?.usingHID == true ? "蓝牙 HID" : "Core Motion"
-                    pose = prediction && motion != nil ? filter.projected(latency: outputLatency) : filter.pose
+                    let target = prediction && motion != nil ? filter.projected(latency: outputLatency) : filter.pose
+                    pose = motion == nil ? target : recovery.step(target, now: now)
                     tracking = true
                     if now - lastUI > 0.25 {
                         lastUI = now
@@ -354,6 +357,10 @@ final class SpatialLab {
                     tracking = false
                     frequency = 0
                     depthCM = nil
+                    if motion != nil {
+                        let centered = recovery.step(nil, now: now)
+                        if pose != centered { pose = centered; render() }
+                    }
                     if motion != nil && now - last > 8 { throw LabError.noMotion }
                     if now - last > 10 { throw LabError.tracking }
                 }
@@ -365,6 +372,7 @@ final class SpatialLab {
 
     func recenter() {
         manual = 0
+        recovery = PoseRecovery()
         filter.recenter()
         pose = HeadPose()
         render()
@@ -413,6 +421,7 @@ final class SpatialLab {
         }
         routeID = ""
         filter = TrackingFilter()
+        recovery = PoseRecovery()
         pose = HeadPose()
         manual = 0
         running = false
