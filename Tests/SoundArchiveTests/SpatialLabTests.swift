@@ -1,5 +1,5 @@
 import XCTest
-import AVFAudio
+import AVFoundation
 import simd
 @testable import SoundArchive
 
@@ -74,5 +74,117 @@ final class SpatialLabTests: XCTestCase {
         let left = try energy(-80)
         XCTAssertGreaterThan(right.0, right.1 * 1.1)
         XCTAssertGreaterThan(left.1, left.0 * 1.1)
+    }
+
+    func testLivePoseAndDepth() {
+        var filter = TrackingFilter()
+        func frame(_ t: Double, _ yaw: Double, _ d: Float? = nil) -> PoseSample {
+            PoseSample(time: t, pose: HeadPose(yaw: yaw), distance: d)
+        }
+        XCTAssertFalse(filter.accept(frame(1, 10, 0.45)))
+        XCTAssertFalse(filter.accept(frame(1, 20)))
+        XCTAssertFalse(filter.accept(frame(1.01, .nan)))
+        XCTAssertFalse(filter.accept(frame(1.02, 15)))
+        XCTAssertTrue(filter.accept(frame(1.04, 22, 0.55)))
+        XCTAssertGreaterThan(filter.pose.yaw, 0)
+        XCTAssertGreaterThan(filter.offset, 0)
+        XCTAssertEqual(filter.frequency, 50)
+        filter.recenter()
+        XCTAssertEqual(filter.pose, HeadPose())
+        XCTAssertEqual(filter.offset, 0)
+        XCTAssertFalse(filter.accept(frame(2, 30)))
+        XCTAssertNil(filter.distance)
+        XCTAssertFalse(filter.accept(frame(2.02, 25)))
+        XCTAssertTrue(filter.accept(frame(2.04, 20)))
+    }
+
+    private func fixture() throws -> SpatialClip {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1))
+        let channels = try [Float(1), -1].map { side -> AVAudioPCMBuffer in
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 24031))
+            buffer.frameLength = 24031
+            for i in 0..<24031 {
+                // 单频校验信号与反相宽带脉冲，检查中置提取、残差和最后一个不足窗长的块。
+                let tone = 0.2 * sinf(Float(i) * .pi / 32)
+                buffer.floatChannelData![0][i] = tone + (i % 107 == 0 ? side * 0.07 : 0)
+            }
+            return buffer
+        }
+        return SpatialClip(channels, title: "fixture")
+    }
+
+    func testQuickLayersReconstructStereoAndKeepSides() throws {
+        let input = try fixture()
+        let clip = try StemSeparator.quick(input) { _, _ in }
+        let data = clip.channels.map { $0.floatChannelData![0] }
+        XCTAssertEqual(data.count, 6)
+        var voice: Float = 0, error: Float = 0
+        for i in 0..<24031 {
+            voice += data[0][i] * data[0][i]
+            for channel in 0...1 {
+                let sum = data[0][i] + data[1][i] + data[2 + channel][i] + data[4 + channel][i]
+                error = max(error, abs(sum - input.channels[channel].floatChannelData![0][i]))
+            }
+        }
+        XCTAssertGreaterThan(voice, 100)
+        XCTAssertLessThan(error, 1e-6)
+        XCTAssertEqual(data[4][0] - data[5][0], 0.14, accuracy: 0.0001)
+        let mix = StageMix()
+        XCTAssertLessThan(mix.offset(4, width: 120), mix.offset(5, width: 120))
+    }
+
+    func testStemJoinAndSolo() throws {
+        let clip = try StemSeparator.quick(fixture()) { _, _ in }
+        let values = [Float](repeating: 1, count: 10)
+        try StemSeparator.blend(values, values, into: clip, channel: 2, start: 0, overlap: 0)
+        try StemSeparator.blend(values.map { -$0 }, values, into: clip, channel: 2, start: 4, overlap: 6)
+        XCTAssertEqual(clip.channels[2].floatChannelData![0][4], 1)
+        XCTAssertEqual(clip.channels[2].floatChannelData![0][7], 0, accuracy: 1e-5)
+        XCTAssertEqual(clip.channels[2].floatChannelData![0][10], -1)
+        XCTAssertEqual(clip.channels[3].floatChannelData![0][10], 1)
+        var mix = StageMix()
+        mix.solo = .bass
+        XCTAssertEqual(mix.gain(.voice), 0)
+        XCTAssertEqual(mix.gain(.bass), 1)
+        XCTAssertThrowsError(try StemSeparator.blend([.nan], [0], into: clip, channel: 1, start: 0, overlap: 0))
+    }
+
+    func testSystemLayoutAndCleanup() throws {
+        let input = try fixture()
+        let original = try SystemSpatialFile.prepare(input, mix: StageMix())
+        let two = try AVAudioFile(forReading: original.url)
+        XCTAssertEqual(two.processingFormat.channelCount, 2)
+        let clip = try StemSeparator.quick(input) { _, _ in }
+        var mix = StageMix()
+        mix.solo = .voice
+        var temp: URL?
+        try autoreleasepool {
+            let surround = try SystemSpatialFile.prepare(clip, mix: mix)
+            temp = surround.url
+            let file = try AVAudioFile(forReading: surround.url)
+            XCTAssertEqual(file.processingFormat.channelCount, 6)
+            XCTAssertEqual(file.fileFormat.channelLayout?.layoutTag, kAudioChannelLayoutTag_MPEG_5_1_A)
+            XCTAssertEqual(file.length, 24031)
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 24031))
+            try file.read(into: buffer)
+            for channel in 0..<6 {
+                let peak = (0..<24031).reduce(Float(0)) { max($0, abs(buffer.floatChannelData![channel][$1])) }
+                if channel == 2 { XCTAssertGreaterThan(peak, 0.05) }
+                else { XCTAssertLessThan(peak, 0.001) }
+            }
+            withExtendedLifetime(surround) {}
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(temp).path))
+    }
+
+    @MainActor
+    func testSystemFilesArePlayable() async throws {
+        let clip = try fixture()
+        for input in [clip, try StemSeparator.quick(clip) { _, _ in }] {
+            let file = try SystemSpatialFile.prepare(input, mix: StageMix())
+            let playable = try await AVURLAsset(url: file.url).load(.isPlayable)
+            XCTAssertTrue(playable)
+            withExtendedLifetime(file) {}
+        }
     }
 }

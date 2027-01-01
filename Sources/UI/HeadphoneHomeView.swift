@@ -32,7 +32,7 @@ struct HeadphoneHomeView: View {
                         Image(systemName: "waveform.circle.fill").font(.title).foregroundStyle(Color.accentColor)
                         VStack(alignment: .leading, spacing: 3) {
                             Text("空间音频实验室").font(.headline)
-                            Text("动态头部追踪试听").font(.subheadline).foregroundStyle(.secondary)
+                            Text("头部追踪、声部分离与系统播放").font(.subheadline).foregroundStyle(.secondary)
                         }
                         Spacer()
                         Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)

@@ -1,4 +1,4 @@
-# Sound Archive v0.9.0
+# Sound Archive v0.10.0
 
 适用于 iOS 26 和 iPadOS 26 的独立 Sony 耳机控制与数据档案工具。App 使用系统提供的配件通道，可导入你选择的 Sound Connect 数据包，不能直接读取其他 App 的沙盒。
 
@@ -21,11 +21,26 @@
 
 ## 空间音频实验室
 
-在耳机首页打开「空间音频实验室」。戴好耳机并调低音量，把支持 ARKit 面部追踪的 iPhone 固定在面前，选「前置摄像头」，点击「开始试听」。正视手机点「正面校准」，缓慢向右转头，雨声应偏向左耳。切换「声场固定在前方」可对比效果。建议关闭系统的立体声空间化以免重复处理。
+在耳机首页打开「空间音频实验室」。戴好耳机并调低音量，先用内置雨声试听。两种播放方式互斥，切换前先停止试听。
 
-- 用双耳到达时间差、头部遮挡和方向滤波 模拟房间中固定的声源，跟踪左右转头和俯仰。蓝牙延迟会影响定位。WF-1000XM5 建议使用摄像头。仅当 iOS 经 Core Motion 提供耳机姿态时才能使用「耳机传感器」，「手动」只模拟角度。
-- 仅在主动开启对应模式时使用传感器。摄像头画面和面部数据只在本机实时处理，不保存或上传。追踪中断 10 秒、离开页面或转到后台会停止试听。
-- 仅处理内置雨声或通过「文件」选择的无保护单、双声道音频，最多 10 分钟且不超过 1600 万帧。双声道可调整声场宽度。无法接管 Apple Music 或其他应用的播放。
+### App 声场
+
+- 「自动」先通过 [Core Motion](https://developer.apple.com/documentation/coremotion/cmheadphonemotionmanager) 尝试读取连续耳机姿态。仅当收到连续有效样本时才显示正在追踪。若权限受限、未收到数据或连接中断，自动模式会在支持的设备上请求使用前置摄像头。选择「耳机传感器」则不会使用相机。
+- [Sony 的头部追踪说明](https://www.sony.co.uk/electronics/support/wireless-headphones-bluetooth-headphones/wf-1000xm5/articles/00303494)未确认 WF-1000XM5 可向 iPhone 第三方应用提供连续姿态。点头接听与连续运动数据是两种功能。建议使用「前置追踪」。
+- 把 iPhone 竖直固定在面前，正视屏幕点「正面校准」。[ARKit](https://developer.apple.com/documentation/arkit/arframe/captureddepthdata) 提供面部姿态，收到原深感深度帧时还会在面部附近取深度中值，用与校准位置的距离差调节声场。深度帧不可用时仅按姿态渲染。仅本机处理，不保存、不上传画面或面部数据。丢失面部追踪 10 秒后停止。
+- 向右转头，正前方的声音应移向左耳。可对比头部跟随和固定声场，调整声源方位、宽度和空间反射。建议在控制中心关闭额外的立体声空间化。蓝牙传输延迟会影响定位。
+
+### 音乐分析
+
+选择「文件」中未加保护的单、双声道音频，最长 10 分钟且不超过 1600 万帧。「快速分层」离线采用短时傅里叶变换、左右声道相关性和谱通量估算中置、低频、瞬态及伴奏。各层可能包含多种乐器。
+
+「AI 四声部分离」使用 [demucs-swift 0.1.0](https://github.com/SplitFireAI/demucs-swift/tree/0.1.0) 和 HTDemucs。首次确认后从 Hugging Face 下载约 84 MB 权重，之后在本机 GPU 分段推理，保留重叠区并交叉淡化。可独听、调整音量和方位。分离结果可能串音。分析期间保持 App 在前台，模型可从「管理分离模型」删除。网络、内存和 GPU 能力不足时可改用快速分层。模型不随安装包分发，运行库许可见 Resources/Demucs-LICENSE.txt。
+
+### iPhone 系统
+
+原始单声道与立体声保持原布局，分层后按 MPEG 5.1 A 布局混音。用 [AVPlayerItem](https://developer.apple.com/documentation/avfoundation/avplayeritem/allowedaudiospatializationformats) 请求系统空间化，开始播放后在控制中心长按音量条管理。是否提供空间化或头部跟踪由 iOS 和耳机决定；无支持时仍可普通播放。App 不会强制启用系统开关，无法接管其他 App 或 Apple Music 的播放。这是基于声部分离的自制混音，不包含 Dolby Atmos 对象元数据。
+
+系统播放的临时音频在释放播放器时清除。离开页面、转到后台或切换输出会停止试听。音频不上传、不参与 Sony 同步。
 
 ## 使用报告
 
@@ -149,7 +164,7 @@ xcodebuild -project SoundArchive.xcodeproj \
 
 仓库内 `.github/workflows/ios.yml` 使用 `macos-26` runner，直接对仓库中的源码执行 XcodeGen 与构建。
 
-推送到 `main` 或在指定分支手动运行构建工作流，可得到未签名的 `SoundArchive-unsigned-v0.9.0.ipa`。安装到真机还需要签名。运行 `.github/workflows/simulator-test.yml` 可在 iPhone 模拟器执行单元测试、界面巡检和端到端导入断言。
+推送到 `main` 或在指定分支手动运行构建工作流，可得到未签名的 `SoundArchive-unsigned-v0.10.0.ipa`。安装到真机还需要签名。运行 `.github/workflows/simulator-test.yml` 可在 iPhone 模拟器执行单元测试、界面巡检和端到端导入断言。
 
 ## 隐私与数据安全
 
