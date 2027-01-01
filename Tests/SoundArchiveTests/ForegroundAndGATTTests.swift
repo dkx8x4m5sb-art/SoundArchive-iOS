@@ -60,3 +60,39 @@ final class ForegroundAndGATTTests: XCTestCase {
         XCTAssertEqual(history.compare(route: "two", services: ["FE03"]), "")
     }
 }
+
+extension ForegroundAndGATTTests {
+    func testRecallRequiresSuccessfulServiceReadAndSameOutput() {
+        var recall = TrackerRecall()
+        let id = UUID()
+        recall.remember(route: "A", id: id, services: [])
+        XCTAssertNil(recall.identifier(for: "A"))
+        recall.remember(route: "A", id: id, services: ["180A", "FE2C"])
+        XCTAssertNil(recall.identifier(for: "B"))
+        XCTAssertFalse(recall.accepts(route: "A", id: UUID(), name: "WF-1000XM5"))
+        XCTAssertTrue(recall.accepts(route: "A", id: id, name: nil))
+        XCTAssertTrue(recall.accepts(route: "A", id: id, name: "LE_YY2963"))
+        XCTAssertFalse(recall.accepts(route: "A", id: id, name: "WH-1000XM5"))
+        XCTAssertFalse(recall.accepts(route: "B", id: id, name: nil))
+    }
+
+    func testRecallDoesNotReplaceKnownDeviceOnFailedLookup() {
+        var recall = TrackerRecall()
+        let id = UUID()
+        recall.remember(route: "A", id: id, services: ["180A"])
+        recall.remember(route: "A", id: UUID(), services: [])
+        recall.remember(route: "", id: UUID(), services: ["180A"])
+        XCTAssertEqual(recall.identifier(for: "A"), id)
+        recall.remember(route: "B", id: UUID(), services: ["180A"])
+        XCTAssertNil(recall.identifier(for: "A"))
+    }
+
+    func testSecondAdvertisementCanSupplyMissingName() {
+        var search = TrackerDiscovery()
+        let id = UUID()
+        search.observe(id: id, local: nil, cached: nil, canConnect: true)
+        XCTAssertNil(search.unique)
+        search.observe(id: id, local: "WF-1000XM5", cached: nil, canConnect: true)
+        XCTAssertEqual(search.unique, id)
+    }
+}

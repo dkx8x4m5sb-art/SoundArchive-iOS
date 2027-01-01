@@ -60,6 +60,31 @@ struct TrackerDiscovery {
     }
 }
 
+/// 只记住本次运行中，成功读到服务的最后一副耳机。禁止按型号跨音频路由复用。
+struct TrackerRecall {
+    private var route = ""
+    private var id: UUID?
+
+    mutating func remember(route: String, id: UUID, services: [String]) {
+        guard !route.isEmpty, !services.isEmpty else { return }
+        self.route = route
+        self.id = id
+    }
+
+    func identifier(for route: String) -> UUID? {
+        guard !route.isEmpty, route == self.route else { return nil }
+        return id
+    }
+
+    func accepts(route: String, id: UUID, name: String?) -> Bool {
+        guard identifier(for: route) == id else { return false }
+        guard let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return true }
+        var discovery = TrackerDiscovery()
+        discovery.observe(id: id, local: nil, cached: name, canConnect: true)
+        return discovery.unique == id
+    }
+}
+
 /// 常规路径只连接系统已连接配件。单独授权的前台搜索只读，禁止写入控制报告。
 @MainActor
 final class SonyMotionLink: NSObject, @preconcurrency CBCentralManagerDelegate, @preconcurrency CBPeripheralDelegate {
@@ -86,13 +111,17 @@ final class SonyMotionLink: NSObject, @preconcurrency CBCentralManagerDelegate, 
     private(set) var frames = 0
     private var model = ""
 
+    private static var recall = TrackerRecall()
+    private var route = ""
+    private var recallTask: Task<Void, Never>?
     private var allowSearch = false
     private var searchTask: Task<Void, Never>?
     private var discovery = TrackerDiscovery()
     private var candidates: [UUID:CBPeripheral] = [:]
     private(set) var lookup = "等待系统查询"
 
-    func start(_ name: String, activate: Bool, search: Bool) {
+    func start(_ name: String, route: String, activate: Bool, search: Bool) {
+        self.route = route
         allowSearch = search
         model = SonyModel.name(name)
         allowStart = activate && model == "WF-1000XM5"
@@ -122,6 +151,8 @@ final class SonyMotionLink: NSObject, @preconcurrency CBCentralManagerDelegate, 
     }
 
     private func disconnect() {
+        recallTask?.cancel()
+        recallTask = nil
         searchTask?.cancel()
         searchTask = nil
         candidates.removeAll()
@@ -146,19 +177,35 @@ final class SonyMotionLink: NSObject, @preconcurrency CBCentralManagerDelegate, 
             return
         }
         guard device == nil, searchTask == nil else { return }
-        let ids = ["1800","1801","180A","180F","1812","184E","1850","1844","1846","1853","FE2C"]
-            .map { CBUUID(string: $0) }
+        var serviceIDs = ["1800","1801","180A","180F","1812","184E","1850","1844","1846","1853","FE2C"]
+        if allowSearch && model == SonyModel.xm5 {
+            // 实测的 Sony 配件服务只作为系统查找条件，不凭 UUID 认定设备身份或写入。
+            serviceIDs += ["5B833E06-6BC7-4802-8E9A-723CECA4BD8F", "5B833E26-6BC7-4802-8E9A-723CECA4BD8F",
+                           "5B833E27-6BC7-4802-8E9A-723CECA4BD8F", "45C93E07-D90D-4B93-A9DB-91E5DD734E35",
+                           "76C13020-FE8F-416A-B4C3-EE59D3EF95DC", "F76ACB00-7CAB-495F-BB1A-E664598FD77F"]
+        }
+        let ids = serviceIDs.map { CBUUID(string: $0) }
         let connected = central.retrieveConnectedPeripherals(withServices: ids)
         let matches = connected.filter { SonyModel.name($0.name ?? "") == model }
         lookup = "已连接服务匹配 \(matches.count) 个"
         if matches.isEmpty && allowSearch && model == SonyModel.xm5 {
             allowStart = false
-            status = "正在搜索 WF-1000XM5 广播"
-            central.scanForPeripherals(withServices: nil, options: nil)
-            searchTask = Task { @MainActor [weak self] in
-                do { try await Task.sleep(for: .seconds(3)) } catch { return }
-                self?.finishSearch()
-            }
+            if let id = Self.recall.identifier(for: route) {
+                if let known = central.retrievePeripherals(withIdentifiers: [id]).first,
+                   Self.recall.accepts(route: route, id: known.identifier, name: known.name) {
+                    device = known
+                    lookup += " · 同一音频输出历史配件 · 只读"
+                    status = "尝试重连上次读取过的配件"
+                    recallTask = Task { @MainActor [weak self] in
+                        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                        self?.fallbackSearch()
+                    }
+                    central.connect(known)
+                    return
+                }
+                lookup += " · 历史配件不可用"
+            } else { lookup += " · 无同一输出历史记录" }
+            beginSearch()
             return
         }
         guard matches.count == 1, let match = matches.first else {
@@ -168,6 +215,27 @@ final class SonyMotionLink: NSObject, @preconcurrency CBCentralManagerDelegate, 
         device = match
         status = "等待同型号配件连接"
         central.connect(match)
+    }
+
+    private func fallbackSearch() {
+        guard recallTask != nil, !stopping else { return }
+        recallTask?.cancel()
+        recallTask = nil
+        if let device { manager?.cancelPeripheralConnection(device) }
+        device = nil
+        lookup += " · 重连未成功"
+        beginSearch()
+    }
+
+    private func beginSearch() {
+        guard let manager, manager.state == .poweredOn, !stopping, allowSearch else { return }
+        discovery = TrackerDiscovery()
+        status = "正在搜索 WF-1000XM5 广播"
+        manager.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
+        searchTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(6)) } catch { return }
+            self?.finishSearch()
+        }
     }
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
@@ -197,13 +265,20 @@ final class SonyMotionLink: NSObject, @preconcurrency CBCentralManagerDelegate, 
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        guard device === peripheral else { return }
+        guard device === peripheral, !stopping else { return }
+        if recallTask != nil {
+            recallTask?.cancel()
+            recallTask = nil
+            lookup += " · 历史配件重连成功"
+        }
         peripheral.delegate = self
         status = "读取公开服务"
         peripheral.discoverServices(nil)
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        guard device === peripheral, !stopping else { return }
+        if recallTask != nil { fallbackSearch(); return }
         status = "无法连接低功耗蓝牙服务"
     }
 
@@ -215,9 +290,13 @@ final class SonyMotionLink: NSObject, @preconcurrency CBCentralManagerDelegate, 
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard device === peripheral, !stopping else { return }
         guard error == nil else { status = "蓝牙服务读取失败，请重新连接"; return }
         let list = peripheral.services ?? []
         services = list.map { $0.uuid.uuidString }.sorted()
+        if allowSearch && model == SonyModel.xm5 {
+            Self.recall.remember(route: route, id: peripheral.identifier, services: services)
+        }
         guard let hid = list.first(where: { $0.uuid == CBUUID(string:"1812") }) else {
             status = "未公开 HID 头追服务"
             return

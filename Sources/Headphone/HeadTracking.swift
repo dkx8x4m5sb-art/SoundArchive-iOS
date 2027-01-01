@@ -155,7 +155,7 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
     @MainActor var details: String {
         guard let link else { return summary }
         return summary + "\n蓝牙 · " + link.status + "\n查找 · " + link.lookup + "\n公开服务 · " +
-            (link.services.isEmpty ? "无" : link.services.joined(separator: "、"))
+            (link.services.isEmpty ? "未获得服务列表" : link.services.joined(separator: "、"))
     }
     private var polling = false
     private var began = 0.0
@@ -171,13 +171,13 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
         return "\(permission) · \(mode)\(manager.isDeviceMotionActive ? "已启动" : "未启动")"
     }
 
-    @MainActor func start(bluetoothOutput: String? = nil, activate: Bool = false, search: Bool = false) throws {
+    @MainActor func start(bluetoothOutput: String? = nil, route: String = "", activate: Bool = false, search: Bool = false) throws {
         let status = CMHeadphoneMotionManager.authorizationStatus()
         guard status != .restricted && status != .denied else { throw LabError.deniedMotion }
         if let bluetoothOutput {
             let direct = SonyMotionLink()
             link = direct
-            direct.start(bluetoothOutput, activate: activate, search: search)
+            direct.start(bluetoothOutput, route: route, activate: activate, search: search)
         }
         queue.maxConcurrentOperationCount = 1
         queue.qualityOfService = .userInteractive

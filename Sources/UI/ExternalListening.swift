@@ -88,7 +88,7 @@ struct ExternalListening: View {
                     .font(.footnote).foregroundStyle(.secondary)
                 Toggle("未找到时搜索 WF-1000XM5 广播", isOn: Binding(get: { lab.searchTracker }, set: { lab.searchTracker = $0 }))
                     .disabled(lab.active || lab.probing)
-                Text("若系统未列出同型号配件，开启后将在前台搜索 3 秒。仅在附近只有一副同型号耳机时开启。通过广播找到的设备只尝试读取，不发送启动命令。若 iOS 隐藏头追服务，此路径不可用。")
+                Text("开启后，本次运行会记住同一音频输出上读到的配件。系统未列出耳机时，先只读重连，失败再搜索 6 秒。请确保附近只有这一副同型号耳机。历史重连和广播连接均不发送启动命令。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Button(lab.probing ? "检测中，请左右转头…" : "检测耳机传感器直连", systemImage: "gyroscope") {

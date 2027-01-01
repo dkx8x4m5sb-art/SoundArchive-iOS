@@ -86,7 +86,7 @@ final class SpatialLab {
             }
             do {
                 try Task.checkCancellation()
-                try feed.start(bluetoothOutput: bluetoothMotion ? output?.portName : nil, activate: activateTracker, search: searchTracker)
+                try feed.start(bluetoothOutput: bluetoothMotion ? output?.portName : nil, route: output?.uid ?? "", activate: activateTracker, search: searchTracker)
                 sony.beginMotionAudit(output: output?.portName ?? "")
                 var measurements = TrackingFilter()
                 var samples = 0
@@ -94,7 +94,11 @@ final class SpatialLab {
                 var angle = 0.0
                 var lastArrival = -1.0
                 var valid = false
-                for _ in 0..<400 {
+                let extended = bluetoothMotion && searchTracker
+                for tick in 0..<(extended ? 800 : 400) {
+                    if extended && tick % 50 == 0 && !valid {
+                        diagnostic = "正在检测，请缓慢左右转头…（约 \(16 - tick / 50) 秒）"
+                    }
                     try await Task.sleep(for: .milliseconds(20))
                     if let sample = try feed.read(), sample.time > last {
                         last = sample.time
@@ -327,7 +331,7 @@ final class SpatialLab {
             let feed = HeadphoneFeed()
             motion = feed
             source = .headphones
-            try feed.start(bluetoothOutput: bluetoothMotion ? output?.portName : nil, activate: activateTracker, search: searchTracker)
+            try feed.start(bluetoothOutput: bluetoothMotion ? output?.portName : nil, route: output?.uid ?? "", activate: activateTracker, search: searchTracker)
         }
     }
 
@@ -344,6 +348,7 @@ final class SpatialLab {
     private func followPose() async throws {
         var last = ProcessInfo.processInfo.systemUptime
         var lastUI = last
+        var awaitingFirstPose = motion != nil && bluetoothMotion && searchTracker
         while !Task.isCancelled {
             try await Task.sleep(for: .milliseconds(16))
             let now = ProcessInfo.processInfo.systemUptime
@@ -351,6 +356,7 @@ final class SpatialLab {
                 let sample = try motion?.read() ?? camera?.read()
                 if let sample, filter.accept(sample) {
                     last = now
+                    awaitingFirstPose = false
                     motionPath = motion?.usingHID == true ? "蓝牙 HID" : "Core Motion"
                     let target = prediction && motion != nil ? filter.projected(latency: outputLatency) : filter.pose
                     pose = motion == nil ? target : recovery.step(target, now: now)
@@ -369,8 +375,8 @@ final class SpatialLab {
                         let centered = recovery.step(nil, now: now)
                         if pose != centered { pose = centered; render() }
                     }
-                    if motion != nil && now - last > 8 { throw LabError.noMotion }
-                    if now - last > 10 { throw LabError.tracking }
+                    if motion != nil && now - last > (awaitingFirstPose ? 16 : 8) { throw LabError.noMotion }
+                    if motion == nil && now - last > 10 { throw LabError.tracking }
                 }
             } catch let reason as LabError {
                 throw reason

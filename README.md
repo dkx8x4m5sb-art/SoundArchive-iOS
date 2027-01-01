@@ -1,4 +1,4 @@
-# Sound Archive v0.12.5
+# Sound Archive v0.12.6
 
 适用于 iOS 26 和 iPadOS 26 的独立 Sony 耳机控制与数据档案工具。App 使用系统提供的配件通道，可导入你选择的 Sound Connect 数据包，不能直接读取其他 App 的沙盒。
 
@@ -26,11 +26,11 @@
 ### App 声场
 
 - 双耳渲染使用 [MIT KEMAR 弥散场响应](https://sound.media.mit.edu/resources/KEMAR.html)，Bill Gardner 和 Keith Martin，1994，MIT Media Laboratory。以实测脉冲响应卷积，支持方向切换淡化、四组模拟环境、按声部拖动方位和距离、仰角与反射量。房间反射为合成效果。使用耳机姿态时可启用水平角预测，上限 80 毫秒和 10 度。
-- 「同时尝试蓝牙 HID 直连」默认关闭。默认检查系统可见且已连接的同型号配件。单独打开「未找到时搜索 WF-1000XM5 广播」后，未匹配时会前台扫描 3 秒，只对唯一同型号、可连接的候选尝试只读连接。广播名称不能证明身份，请确保附近只有自己的同型号耳机。仅尝试订阅符合 [Android Head Tracker](https://source.android.com/docs/core/interaction/sensors/head-tracker-hid-protocol) 标识和常见 13 字节格式的报告，默认只读。「主动请求陀螺仪上报」另行开启后，仅对 WF-1000XM5，在描述匹配、通知已确认且传感器原本关闭时请求 100 Hz 和全功率事件。结束时尝试恢复，断连时无法保证恢复。此功能不替代系统管理的经典蓝牙 HID。若服务不可见或没有数据，不能动态追踪。分享报告仅包含状态、角度统计、服务与能力代码和帧计数，不含设备地址、序列号或原始帧。
+- 「同时尝试蓝牙 HID 直连」默认关闭。默认检查系统可见且已连接的同型号配件。单独打开「未找到时搜索 WF-1000XM5 广播」后，未匹配时会尝试在 3 秒内只读重连同一音频输出上已读取过的配件（标识仅保留在本次运行内存中），未成功再前台扫描 6 秒，只对唯一同型号、可连接的候选尝试只读连接。广播名称不能证明身份，请确保附近只有自己的同型号耳机。仅尝试订阅符合 [Android Head Tracker](https://source.android.com/docs/core/interaction/sensors/head-tracker-hid-protocol) 标识和常见 13 字节格式的报告，默认只读。「主动请求陀螺仪上报」另行开启后，仅对 WF-1000XM5，在描述匹配、通知已确认且传感器原本关闭时请求 100 Hz 和全功率事件。结束时尝试恢复，断连时无法保证恢复。此功能不替代系统管理的经典蓝牙 HID。若服务不可见或没有数据，不能动态追踪。分享报告仅包含状态、角度统计、服务与能力代码和帧计数，不含设备地址、序列号或原始帧。
 
 - 在实验室中连续检测同一音频输出时，比较两次成功读取的公开服务。仅在本次页面会话中保存对比基准。检测后可单独确认更改 Sony GATT 开关，耳机可能重连或调整互斥功能。该设置保存在耳机中，可重新检测后手动切回。此开关不能保证开放 HID 头追。
 - 手动检测时，若 WF-1000XM5 的 MDR 控制通道与输出型号匹配，会按[公开协议定义](https://github.com/mos9527/SonyHeadphonesClient/tree/04fedecb36ba26f57b0523962da947a1fa80ceb4/libmdr/include/mdr/Generated)区分 B5/B7 头追能力、B2 GATT 设置与可用状态、B3/B6 SAR 传感器优化状态。仅查询已声明的功能，不切换 GATT 或启动校准。控制帧不计入姿态帧数。GATT 开启不代表 iOS 能访问 HID。
-- 「检测耳机传感器直连」默认使用 Core Motion，可选并行尝试蓝牙 HID，8 秒内请缓慢左右转头。无需启动试听，不中断其他播放器。两路同时开启时，当前通道中断超过 450 毫秒且另一路有连续新帧才切换。耳机姿态中断时，试听声场逐渐回正，8 秒仍未恢复则停止试听。无连续姿态时可用静态声场，只有主动选择前置追踪才会使用摄像头。
+- 「检测耳机传感器直连」默认使用 Core Motion，可选并行尝试蓝牙 HID，请缓慢左右转头 8 秒，开启广播搜索时检测约 16 秒。无需启动试听，不中断其他播放器。两路同时开启时，当前通道中断超过 450 毫秒且另一路有连续新帧才切换。耳机姿态中断时，试听声场逐渐回正，8 秒仍未恢复则停止试听。无连续姿态时可用静态声场，只有主动选择前置追踪才会使用摄像头。
 - 使用 Apple Music 时可在「设置 → App → 音乐 → 杜比全景声」选择「始终打开」，查看歌曲播放页的 Dolby Atmos 标志。硬件 EQ 仅切换耳机已有预设，按蓝牙输出记住首次试听前的预设。试听后点恢复，等耳机确认。不会对其他 App 的音频分轨或强制开启系统头追。
 - [Sony 的头部追踪说明](https://www.sony.co.uk/electronics/support/wireless-headphones-bluetooth-headphones/wf-1000xm5/articles/00303494)未确认 WF-1000XM5 可向 iPhone 第三方应用提供连续姿态。点头接听与连续运动数据是两种功能。
 - 把 iPhone 竖直固定在面前，正视屏幕点「正面校准」。[ARKit](https://developer.apple.com/documentation/arkit/arframe/captureddepthdata) 提供面部姿态，收到原深感深度帧时还会在面部附近取深度中值，用与校准位置的距离差调节声场。深度帧不可用时仅按姿态渲染。仅本机处理，不保存、不上传画面或面部数据。丢失面部追踪 10 秒后停止。
@@ -172,7 +172,7 @@ xcodebuild -project SoundArchive.xcodeproj \
 
 仓库内 `.github/workflows/ios.yml` 使用 `macos-26` runner，直接对仓库中的源码执行 XcodeGen 与构建。
 
-推送到 `main` 或在指定分支手动运行构建工作流，可得到未签名的 `SoundArchive-unsigned-v0.12.5.ipa`。安装到真机还需要签名。运行 `.github/workflows/simulator-test.yml` 可在 iPhone 模拟器执行单元测试、界面巡检和端到端导入断言。
+推送到 `main` 或在指定分支手动运行构建工作流，可得到未签名的 `SoundArchive-unsigned-v0.12.6.ipa`。安装到真机还需要签名。运行 `.github/workflows/simulator-test.yml` 可在 iPhone 模拟器执行单元测试、界面巡检和端到端导入断言。
 
 ## 隐私与数据安全
 
