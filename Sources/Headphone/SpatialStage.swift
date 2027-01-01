@@ -42,10 +42,10 @@ enum LabError: LocalizedError {
     case audioFile, headphones, permission, unavailable, tracking, deniedMotion, noMotion, playback, separation
     var errorDescription: String? {
         switch self {
-        case .deniedMotion: return "运动与健身访问受限。请在系统设置中允许访问，或使用前置追踪。"
-        case .noMotion: return "iOS 未提供连续的耳机姿态。WF-1000XM5 建议选择前置追踪。"
+        case .deniedMotion: return "运动与健身访问受限。请在系统设置中允许运动访问。"
+        case .noMotion: return "iOS 未提供连续的耳机姿态。可检测耳机直连或选择静态声场。"
         case .playback: return "iPhone 未能播放此声道布局，请改用 App 声场或原始音频。"
-        case .separation: return "无法完成声部分离。请检查剩余空间，或试用快速分层。"
+        case .separation: return "声部分离缓冲区或频谱初始化失败，请选择较短的音频。"
         case .audioFile: return "请选择可读取的单声道或双声道音频，最长 10 分钟，最多 1,600 万帧。"
         case .headphones: return "请先在控制中心选择耳机作为音频输出。"
         case .permission: return "没有摄像头权限。可在系统设置中允许访问，或切换到手动模式。"
@@ -62,9 +62,11 @@ final class SpatialClip: @unchecked Sendable {
 
     enum Kind: Sendable { case demo, original, quick, model }
     let kind: Kind
+    let notice: String
     var split: Bool { kind == .model || kind == .quick }
 
-    init(_ channels: [AVAudioPCMBuffer], title: String, kind: Kind = .original) {
+    init(_ channels: [AVAudioPCMBuffer], title: String, kind: Kind = .original, notice: String = "") {
+        self.notice = notice
         self.kind = kind
         self.channels = channels
         self.title = title

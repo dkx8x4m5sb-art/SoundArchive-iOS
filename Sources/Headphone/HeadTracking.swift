@@ -76,6 +76,11 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
         requestUpdates()
     }
 
+    @MainActor var available: Bool { manager.isDeviceMotionAvailable }
+    @MainActor func retryIfAvailable() {
+        if manager.delegate != nil { requestUpdates() }
+    }
+
     private func requestUpdates() {
         guard manager.isDeviceMotionAvailable, !manager.isDeviceMotionActive else { return }
         manager.startDeviceMotionUpdates(to: queue) { [weak self] motion, error in

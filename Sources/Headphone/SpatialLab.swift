@@ -8,14 +8,14 @@ import Demucs
 final class SpatialLab {
     enum Renderer: String, CaseIterable { case app = "App 声场", system = "iPhone 系统" }
     enum Mode: String, CaseIterable {
-        case automatic = "自动"
+        case still = "静态声场"
         case headphones = "耳机传感器"
         case camera = "前置追踪"
         case manual = "手动"
     }
 
     var renderer = Renderer.app
-    var mode: Mode = .automatic
+    var mode: Mode = .headphones
     var center: Double = 0 { didSet { render() } }
     var width: Double = 60 { didSet { render() } }
     var manual: Double = 0 { didSet { if mode == .manual { pose = HeadPose(yaw: manual); render() } } }
@@ -45,7 +45,51 @@ final class SpatialLab {
     private(set) var source: Mode?
     private(set) var depthCM: Int?
     private(set) var frequency = 0
-    private(set) var fallback = ""
+    private(set) var diagnostic = ""
+    private(set) var probing = false
+    @ObservationIgnored private var probeTask: Task<Void, Never>?
+
+    // 只订阅运动数据，不启动音频会话，避免中断外部播放器。
+    func probe() {
+        guard !active, !probing, !loading, output != nil else {
+            diagnostic = "请先连接耳机，并在控制中心选择它作为输出。"
+            return
+        }
+        probing = true
+        diagnostic = "正在检测，请缓慢左右转头…"
+        probeTask = Task {
+            let feed = HeadphoneFeed()
+            defer { feed.stop(); probing = false; probeTask = nil }
+            do {
+                try Task.checkCancellation()
+                try feed.start()
+                var measurements = TrackingFilter()
+                var samples = 0
+                var last: TimeInterval = -1
+                var angle = 0.0
+                for i in 0..<300 {
+                    try await Task.sleep(for: .milliseconds(20))
+                    if i % 50 == 0 { feed.retryIfAvailable() }
+                    if let sample = try feed.read(), sample.time > last {
+                        last = sample.time
+                        samples += 1
+                        if measurements.accept(sample) {
+                            angle = max(angle, abs(measurements.pose.yaw))
+                            diagnostic = "耳机姿态 · \(measurements.frequency) Hz · 最大转角 \(Int(angle))°"
+                        }
+                    }
+                }
+                if samples < 3 || measurements.frequency == 0 {
+                    diagnostic = feed.available ? "iOS 已识别运动设备，但没有连续姿态。请重新佩戴并重试。" :
+                        "iOS 未向 App 提供耳机运动接口。点头接听不代表能读取转角。"
+                } else if angle < 2 {
+                    diagnostic = "收到运动数据，未测到明显转动。请转头再试。"
+                }
+            } catch {
+                if !Task.isCancelled { diagnostic = error.localizedDescription }
+            }
+        }
+    }
     let trueDepth = FaceFeed.hasTrueDepth
 
     @ObservationIgnored private var original: SpatialClip?
@@ -95,7 +139,24 @@ final class SpatialLab {
     func separate(model: Bool, download: Bool = false) {
         guard !loading, let input = original else { return }
         process(model ? "准备模型" : "分析频谱") { update in
-            if model { return try await StemSeparator.separate(input, allowDownload: download, progress: update) }
+            if model {
+                do { return try await StemSeparator.separate(input, allowDownload: download, progress: update) }
+                catch {
+                    try Task.checkCancellation()
+                    let reason: String
+                    if let issue = error as? SeparationIssue { reason = issue.detail }
+                    else if let error = error as? DemucsError {
+                        switch error {
+                        case .downloadFailed, .notDownloaded: reason = "模型未下载完成，请检查网络后重试。"
+                        default: reason = String(error.localizedDescription.prefix(180))
+                        }
+                    } else { reason = "模型处理失败 · " + String(error.localizedDescription.prefix(180)) }
+                    update("AI 失败，正在快速分层", 0)
+                    let layers = try StemSeparator.quick(input, progress: update)
+                    return SpatialClip(layers.channels, title: input.title, kind: .quick,
+                                       notice: reason + " 已改用快速分层，可重试 AI。")
+                }
+            }
             return try StemSeparator.quick(input, progress: update)
         }
     }
@@ -149,6 +210,7 @@ final class SpatialLab {
                 guard !Task.isCancelled, operation == id else { return }
                 if !result.split { original = result.kind == .original ? result : nil }
                 clip = result
+                message = result.notice
                 width = result.split ? 132 : 60
                 mix = StageMix()
             } catch {
@@ -173,9 +235,8 @@ final class SpatialLab {
     }
 
     func start() {
-        guard let clip, !active, !loading else { return }
+        guard let clip, !active, !loading, !probing else { return }
         message = ""
-        fallback = ""
         waiting = true
         task = Task {
             do {
@@ -216,7 +277,7 @@ final class SpatialLab {
                     try graph.start()
                     waiting = false
                     running = true
-                    if mode != .manual { try await followPose() }
+                    if mode == .camera || mode == .headphones { try await followPose() }
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -243,12 +304,12 @@ final class SpatialLab {
         case .manual:
             source = .manual
             pose = HeadPose(yaw: manual)
-        case .automatic, .headphones:
+        case .still: source = .still
+        case .headphones:
             let feed = HeadphoneFeed()
             motion = feed
             source = .headphones
-            do { try feed.start() }
-            catch let reason as LabError { try await switchToCamera(reason) }
+            try feed.start()
         }
     }
 
@@ -258,19 +319,6 @@ final class SpatialLab {
         camera = feed
         try await feed.start()
         try Task.checkCancellation()
-    }
-
-    private func switchToCamera(_ reason: LabError) async throws {
-        guard mode == .automatic, ARFaceTrackingConfiguration.isSupported else { throw reason }
-        motion?.stop()
-        motion = nil
-        tracking = false
-        filter = TrackingFilter()
-        pose = HeadPose()
-        frequency = 0
-        fallback = reason == .deniedMotion ? "运动访问受限，已切换到前置追踪。" : "未收到连续耳机姿态，已切换到前置追踪。"
-        render()
-        try await startCamera()
     }
 
     private func followPose() async throws {
@@ -295,13 +343,11 @@ final class SpatialLab {
                     tracking = false
                     frequency = 0
                     depthCM = nil
-                    if motion != nil && now - last > 2.2 { throw LabError.noMotion }
+                    if motion != nil && now - last > 5 { throw LabError.noMotion }
                     if now - last > 10 { throw LabError.tracking }
                 }
             } catch let reason as LabError {
-                guard motion != nil else { throw reason }
-                try await switchToCamera(reason)
-                last = ProcessInfo.processInfo.systemUptime
+                throw reason
             }
         }
     }
@@ -325,7 +371,9 @@ final class SpatialLab {
     }
 
     func routeChanged() {
+        let previousOutput = outputName
         refreshOutput()
+        if previousOutput != outputName { probeTask?.cancel(); diagnostic = "" }
         if active && !routeID.isEmpty && output?.uid != routeID {
             stop()
             message = "音频输出已改变，已停止试听。"
@@ -333,6 +381,7 @@ final class SpatialLab {
     }
 
     func stop() {
+        probeTask?.cancel()
         task?.cancel()
         task = nil
         stage?.stop()
@@ -360,7 +409,6 @@ final class SpatialLab {
         source = nil
         depthCM = nil
         frequency = 0
-        fallback = ""
     }
 
     func close() {

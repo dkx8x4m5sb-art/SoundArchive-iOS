@@ -187,4 +187,32 @@ final class SpatialLabTests: XCTestCase {
             withExtendedLifetime(file) {}
         }
     }
+
+    func testModelIntegrityRejectsWrongSizeAndContent() throws {
+        let file = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data("abc".utf8).write(to: file)
+        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        XCTAssertNoThrow(try ModelIntegrity.check(file, size: 3, sha: hash))
+        XCTAssertThrowsError(try ModelIntegrity.check(file, size: 4, sha: hash))
+        try Data("bad".utf8).write(to: file)
+        XCTAssertThrowsError(try ModelIntegrity.check(file, size: 3, sha: hash))
+    }
+
+    func testHardwareAuditionSkipsCustomSlots() {
+        var eq = HeadphoneEqualizer()
+        eq.updatePresets([0x10,0x11,0xA0,0xA1].map { MDREqPreset(id: UInt8($0), name: "") })
+        XCTAssertTrue(EQAudition.choices(eq).isEmpty)
+        eq.receive(0x10)
+        XCTAssertEqual(EQAudition.choices(eq).map { $0.id }, [0x11])
+        eq.updateAvailability(false)
+        XCTAssertTrue(EQAudition.choices(eq).isEmpty)
+    }
+
+    @MainActor
+    func testLabDefaultsToDirectTracking() {
+        let lab = SpatialLab()
+        XCTAssertTrue(lab.mode == .headphones)
+        XCTAssertFalse(lab.tracking)
+    }
 }

@@ -12,6 +12,7 @@ struct SpatialLabView: View {
 
     var body: some View {
         List {
+            ExternalListening(lab: lab)
             Section {
                 Picker("渲染方式", selection: $lab.renderer) {
                     ForEach(SpatialLab.Renderer.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -34,8 +35,7 @@ struct SpatialLabView: View {
                     LabeledContent(clip.title, value: layout(clip)).font(.subheadline).lineLimit(2)
                 }
                 playback
-                if !lab.message.isEmpty { Text(lab.message).font(.footnote).foregroundStyle(.orange) }
-                if !lab.fallback.isEmpty { Text(lab.fallback).font(.footnote).foregroundStyle(.secondary) }
+                if !lab.message.isEmpty { Text(lab.message).font(.footnote).foregroundStyle(.orange).textSelection(.enabled) }
             } footer: { Text(instruction) }
 
             Section {
@@ -126,7 +126,7 @@ struct SpatialLabView: View {
                           systemImage: lab.active ? "stop.fill" : "play.fill")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent).disabled(lab.clip == nil || lab.loading)
+                .buttonStyle(.borderedProminent).disabled(lab.clip == nil || lab.loading || lab.probing)
                 if lab.renderer == .app {
                     Button("正面校准") { lab.recenter() }
                         .buttonStyle(.bordered).disabled(!lab.tracking && lab.mode != .manual)
@@ -182,7 +182,7 @@ struct SpatialLabView: View {
     private var spaceControls: some View {
         Section {
             Toggle("声场固定在前方", isOn: $lab.fixed)
-            if lab.mode != .manual { Toggle("反转左右追踪方向", isOn: $lab.reverse) }
+            if lab.mode == .headphones || lab.mode == .camera { Toggle("反转左右追踪方向", isOn: $lab.reverse) }
             VStack {
                 LabeledContent("声场方向", value: "\(Int(lab.center))°")
                 Slider(value: $lab.center, in: -180...180, step: 5).accessibilityLabel("声场方向")
@@ -214,6 +214,7 @@ struct SpatialLabView: View {
     private var status: String {
         if lab.waiting { return "正在启动" }
         if lab.mode == .manual { return "手动模拟" }
+        if lab.mode == .still { return "静态声场" }
         if !lab.running { return "尚未开始" }
         if !lab.tracking { return lab.source == .headphones ? "检测耳机姿态…" : "请正对摄像头" }
         if lab.source == .headphones { return "耳机传感器" }
@@ -225,9 +226,9 @@ struct SpatialLabView: View {
             return "开始播放后，在控制中心长按音量条管理空间音频。可用选项由 iOS 与耳机决定。不支持时按普通音频播放。此模式不使用 App 的摄像头或双耳渲染。"
         }
         switch lab.mode {
-        case .automatic: return "自动模式先尝试耳机运动数据，未收到时会请求使用前置摄像头。请把手机竖直固定在面前。仅本机计算，不保存或上传画面和面部数据。"
+        case .still: return "无需运动传感器，播放本机双耳音效，声场不随转头变化。"
         case .camera: return "正视屏幕校准，再缓慢转头。收到有效原深感帧时会显示距离。画面和面部数据不保存、不上传。"
-        case .headphones: return "需要 iOS 提供连续耳机运动数据。若 WF-1000XM5 没有返回姿态，请选择前置追踪。"
+        case .headphones: return "需要 iOS 提供连续耳机运动数据。收不到时可选择静态声场。不会自动打开摄像头。"
         case .manual: return "滑动模拟转头，不使用摄像头或运动传感器。"
         }
     }

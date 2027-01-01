@@ -1,4 +1,4 @@
-# Sound Archive v0.10.0
+# Sound Archive v0.10.1
 
 适用于 iOS 26 和 iPadOS 26 的独立 Sony 耳机控制与数据档案工具。App 使用系统提供的配件通道，可导入你选择的 Sound Connect 数据包，不能直接读取其他 App 的沙盒。
 
@@ -25,8 +25,9 @@
 
 ### App 声场
 
-- 「自动」先通过 [Core Motion](https://developer.apple.com/documentation/coremotion/cmheadphonemotionmanager) 尝试读取连续耳机姿态。仅当收到连续有效样本时才显示正在追踪。若权限受限、未收到数据或连接中断，自动模式会在支持的设备上请求使用前置摄像头。选择「耳机传感器」则不会使用相机。
-- [Sony 的头部追踪说明](https://www.sony.co.uk/electronics/support/wireless-headphones-bluetooth-headphones/wf-1000xm5/articles/00303494)未确认 WF-1000XM5 可向 iPhone 第三方应用提供连续姿态。点头接听与连续运动数据是两种功能。建议使用「前置追踪」。
+- 「检测耳机传感器直连」仅订阅 Core Motion，6 秒内请缓慢左右转头。无需启动试听，不中断其他播放器。无连续姿态时可用静态声场，只有主动选择前置追踪才会使用摄像头。
+- 使用 Apple Music 时可在「设置 → App → 音乐 → 杜比全景声」选择「始终打开」，查看歌曲播放页的 Dolby Atmos 标志。硬件 EQ 仅切换耳机已有预设，按蓝牙输出记住首次试听前的预设。试听后点恢复，等耳机确认。不会对其他 App 的音频分轨或强制开启系统头追。
+- [Sony 的头部追踪说明](https://www.sony.co.uk/electronics/support/wireless-headphones-bluetooth-headphones/wf-1000xm5/articles/00303494)未确认 WF-1000XM5 可向 iPhone 第三方应用提供连续姿态。点头接听与连续运动数据是两种功能。
 - 把 iPhone 竖直固定在面前，正视屏幕点「正面校准」。[ARKit](https://developer.apple.com/documentation/arkit/arframe/captureddepthdata) 提供面部姿态，收到原深感深度帧时还会在面部附近取深度中值，用与校准位置的距离差调节声场。深度帧不可用时仅按姿态渲染。仅本机处理，不保存、不上传画面或面部数据。丢失面部追踪 10 秒后停止。
 - 向右转头，正前方的声音应移向左耳。可对比头部跟随和固定声场，调整声源方位、宽度和空间反射。建议在控制中心关闭额外的立体声空间化。蓝牙传输延迟会影响定位。
 
@@ -34,7 +35,7 @@
 
 选择「文件」中未加保护的单、双声道音频，最长 10 分钟且不超过 1600 万帧。「快速分层」离线采用短时傅里叶变换、左右声道相关性和谱通量估算中置、低频、瞬态及伴奏。各层可能包含多种乐器。
 
-「AI 四声部分离」使用 [demucs-swift 0.1.0](https://github.com/SplitFireAI/demucs-swift/tree/0.1.0) 和 HTDemucs。首次确认后从 Hugging Face 下载约 84 MB 权重，之后在本机 GPU 分段推理，保留重叠区并交叉淡化。可独听、调整音量和方位。分离结果可能串音。分析期间保持 App 在前台，模型可从「管理分离模型」删除。网络、内存和 GPU 能力不足时可改用快速分层。模型不随安装包分发，运行库许可见 Resources/Demucs-LICENSE.txt。
+「AI 四声部分离」使用 [demucs-swift 0.1.0](https://github.com/SplitFireAI/demucs-swift/tree/0.1.0) 和 HTDemucs。首次确认后从 Hugging Face 下载约 84 MB 权重，之后在本机 GPU 分段推理，保留重叠区并交叉淡化。可独听、调整音量和方位。分离结果可能串音。分析期间保持 App 在前台，模型可从「管理分离模型」删除。模型使用固定版本，下载后检查文件长度与 SHA-256。校验、加载或推理失败时显示原因并自动尝试快速分层。模型不随安装包分发，运行库许可见 Resources/Demucs-LICENSE.txt。
 
 ### iPhone 系统
 
@@ -164,7 +165,7 @@ xcodebuild -project SoundArchive.xcodeproj \
 
 仓库内 `.github/workflows/ios.yml` 使用 `macos-26` runner，直接对仓库中的源码执行 XcodeGen 与构建。
 
-推送到 `main` 或在指定分支手动运行构建工作流，可得到未签名的 `SoundArchive-unsigned-v0.10.0.ipa`。安装到真机还需要签名。运行 `.github/workflows/simulator-test.yml` 可在 iPhone 模拟器执行单元测试、界面巡检和端到端导入断言。
+推送到 `main` 或在指定分支手动运行构建工作流，可得到未签名的 `SoundArchive-unsigned-v0.10.1.ipa`。安装到真机还需要签名。运行 `.github/workflows/simulator-test.yml` 可在 iPhone 模拟器执行单元测试、界面巡检和端到端导入断言。
 
 ## 隐私与数据安全
 
