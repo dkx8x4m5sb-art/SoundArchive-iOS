@@ -111,14 +111,20 @@ final class SpatialClip: @unchecked Sendable {
         return result
     }
 
-    static func load(_ url: URL) throws -> SpatialClip {
-        let access = url.startAccessingSecurityScopedResource()
-        defer { if access { url.stopAccessingSecurityScopedResource() } }
+    static func systemDecode(_ url: URL, requireComplete: Bool) throws -> SpatialClip {
         let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
         let source = file.processingFormat
+        guard (1...2).contains(source.channelCount) else {
+            throw AudioImportFailure("此音频为 \(source.channelCount) 声道，请选择单声道或双声道音频。")
+        }
+        guard file.length > 0, source.sampleRate > 0 else {
+            throw AudioImportFailure("无法读取音频时长，请确认文件已完整下载。")
+        }
+        guard Double(file.length) / source.sampleRate <= 600 else {
+            throw AudioImportFailure("音频超过 10 分钟，请先截取片段。")
+        }
         let rate = try previewRate(frames: file.length, rate: source.sampleRate)
-        guard (1...2).contains(source.channelCount),
-              let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: source.channelCount),
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: source.channelCount),
               let mono = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1),
               let block = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8192) else { throw LabError.audioFile }
         // Core Audio decodes and resamples in blocks without allocating a full high-rate PCM copy.
@@ -157,6 +163,9 @@ final class SpatialClip: @unchecked Sendable {
             offset += block.frameLength
         }
         guard offset > 0 else { throw LabError.audioFile }
+        if requireComplete && length - offset > (reader == nil ? 0 : 256) {
+            throw AudioImportFailure("音频提前结束，请确认文件完整。")
+        }
         for buffer in outputs { buffer.frameLength = offset }
         let notice = reader == nil ? "" : "试听已从 \(Int(source.sampleRate)) Hz 转为 \(Int(rate)) Hz，原文件不变。"
         return SpatialClip(outputs, title: url.deletingPathExtension().lastPathComponent, notice: notice)

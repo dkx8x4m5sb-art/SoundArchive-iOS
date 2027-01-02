@@ -66,7 +66,7 @@ struct DocumentPicker: UIViewControllerRepresentable {
 /// - `NSFileCoordinator` 保证 iCloud 文件被驱逐或正在同步时不会读到半截数据；
 /// - 落到自管目录后，来源 URL 被系统回收也不影响后续解析。
 enum PickedFile {
-    static func materialize(_ sourceURL: URL) throws -> URL {
+    static func materialize(_ sourceURL: URL, shortName: Bool = false) throws -> URL {
         let access = sourceURL.startAccessingSecurityScopedResource()
         defer { if access { sourceURL.stopAccessingSecurityScopedResource() } }
 
@@ -74,9 +74,10 @@ enum PickedFile {
             .appendingPathComponent("SoundArchive-Picked", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
-        let destination = directory
-            .appendingPathComponent("\(UUID().uuidString)-\(sourceURL.lastPathComponent)")
-        try? FileManager.default.removeItem(at: destination)
+        let id = UUID().uuidString
+        let destination = shortName
+            ? directory.appendingPathComponent(id).appendingPathExtension(sourceURL.pathExtension)
+            : directory.appendingPathComponent(id + "-" + sourceURL.lastPathComponent)
 
         var coordinatorError: NSError?
         var copyError: Error?
@@ -92,7 +93,10 @@ enum PickedFile {
             }
         }
 
-        if let error = copyError ?? coordinatorError { throw error }
+        if let error = copyError ?? coordinatorError {
+            try? FileManager.default.removeItem(at: destination)
+            throw error
+        }
         return destination
     }
 }

@@ -50,6 +50,38 @@ final class SpatialLabTests: XCTestCase {
         }
     }
 
+    func testTaggedFLACWithUnknownSampleCount() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("测试片段-\(UUID().uuidString).FLAC")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var data = try XCTUnwrap(Data(base64Encoded: "ZkxhQwAAACISABIAAAAOAAAQCsRC8AAAKxFol4e6ZQBmGL57wu1JE21WhAAALAwAAABMYXZmNjEuNy4xMDMBAAAAFAAAAGVuY29kZXI9TGF2ZjYxLjcuMTAz//hZGABrAQARAQAPvLn/+FkYAWwBABEBAA8rzP/4eRgCBxDLAQARAQAPOYQ="))
+        // FLAC STREAMINFO allows an unknown 36-bit total sample count.
+        data[21] &= 0xf0
+        data.replaceSubrange(22..<26, with: [0, 0, 0, 0])
+        data.insert(contentsOf: [73,68,51,4,0,0,0,0,0,4,0,0,0,0], at: 0)
+        try data.write(to: url)
+        let clip = try SpatialClip.fallbackFLAC(url)
+        XCTAssertEqual(clip.channels.count, 2)
+        XCTAssertEqual(clip.frames, 11025)
+        XCTAssertTrue(clip.notice.contains("备用"))
+        let imported = try SpatialClip.importDocument(url)
+        XCTAssertEqual(imported.title, url.deletingPathExtension().lastPathComponent)
+        XCTAssertEqual(imported.frames, 11025)
+        XCTAssertEqual(try Data(contentsOf: url), data)
+    }
+
+    func testInvalidFLACImportMessages() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".flac")
+        defer { try? FileManager.default.removeItem(at: url) }
+        for (data, reason) in [(Data(), "为空"), (Data("not audio".utf8), "文件头"), (Data("fLaC".utf8), "解码器")] {
+            try data.write(to: url)
+            XCTAssertThrowsError(try SpatialClip.importDocument(url)) { error in
+                XCTAssertTrue(error.localizedDescription.contains(reason), error.localizedDescription)
+                XCTAssertFalse(error.localizedDescription.contains(url.lastPathComponent))
+            }
+            XCTAssertEqual(try Data(contentsOf: url), data)
+        }
+    }
+
     func testStereoFile() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
         defer { try? FileManager.default.removeItem(at: url) }

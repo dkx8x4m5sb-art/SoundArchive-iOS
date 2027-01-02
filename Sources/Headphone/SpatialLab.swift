@@ -208,7 +208,7 @@ final class SpatialLab {
                     let root = URL.temporaryDirectory.resolvingSymlinksInPath().path + "/"
                     if pickerCopy, url.resolvingSymlinksInPath().path.hasPrefix(root) { try? FileManager.default.removeItem(at: url) }
                 }
-                return try SpatialClip.load(url)
+                return try SpatialClip.importDocument(url)
             }
             return try SpatialClip.demo()
         }
@@ -318,7 +318,7 @@ final class SpatialLab {
             } catch {
                 guard !Task.isCancelled, operation == id else { return }
                 message = export ? "无法导出双耳混音。请检查剩余存储空间后重试。" :
-                    ((error as? LabError)?.localizedDescription ?? LabError.audioFile.localizedDescription)
+                    ((error as? AudioImportFailure)?.reason ?? (error as? LabError)?.localizedDescription ?? LabError.audioFile.localizedDescription)
             }
         }
     }
