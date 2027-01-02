@@ -360,6 +360,9 @@ final class SonyHeadphoneController {
     }
 
     private func tearDownSession() {
+        gestureTimer?.cancel()
+        gestures.disconnect()
+        gestureRoute = nil
         connectionTimeout?.cancel()
         connectionTimeout = nil
         ackTimeout?.cancel()
@@ -421,6 +424,7 @@ final class SonyHeadphoneController {
 
     /// 进入后台：申请一段后台执行时间；长时保持依赖 Info.plist 的 external-accessory 后台模式。
     func handleBackground() {
+        stopGestures()
         refreshAccessories()
         guard state.isConnected || session != nil || isAutoReconnecting else { return }
         if backgroundTask == .invalid {
@@ -652,8 +656,39 @@ final class SonyHeadphoneController {
         return port.uid
     }
 
+    private(set) var gestures = HeadGestureSession()
+    @ObservationIgnored private var gestureTimer: Task<Void, Never>?
+    @ObservationIgnored private var gestureRoute: String?
+    private(set) var gestureNotice = ""
+    var labBusy: Bool { gatt.busy || gestures.busy }
+
+    func startGestures() {
+        guard !labBusy, motionCounts == nil, let route = matchingRoute,
+              functions?.contains(0xff) == true, transport.sending == nil else {
+            gestureNotice = "请确认 WF-1000XM5 是当前输出，待控制通道空闲后重试。"
+            return
+        }
+        gestureNotice = ""
+        gestureRoute = route
+        gestures.begin()
+        gestureTimer?.cancel()
+        gestureTimer = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self, self.gestures.busy else { return }
+                if self.matchingRoute != route { self.stopGestures() }
+                if self.gestures.tick() { self.send(HeadGestureSession.finish) }
+            }
+        }
+        send(HeadGestureSession.start)
+    }
+
+    func stopGestures() {
+        if gestures.requestEnd() { send(HeadGestureSession.finish) }
+    }
+
     func readGATT(route: String) {
-        guard matchingRoute == route, !gatt.busy, motionCounts == nil,
+        guard matchingRoute == route, !labBusy, motionCounts == nil,
               functions?.contains(0xB2) == true else { return }
         gattRoute = route
         gatt.startReading()
@@ -691,13 +726,13 @@ final class SonyHeadphoneController {
 
     func changeGATT(to target: Bool, route: String) {
         guard matchingRoute == route, gattRoute == route, functions?.contains(0xB2) == true,
-              motionCounts == nil, let packet = gatt.request(target) else { return }
+              !gestures.busy, motionCounts == nil, let packet = gatt.request(target) else { return }
         armGATTTimeout()
         send(packet)
     }
 
     func beginMotionAudit(output: String) {
-        guard !gatt.busy else { return }
+        guard !labBusy else { return }
         gatt = SonyGATTControl()
         gattRoute = matchingRoute
         guard state.isConnected, session != nil, displayName == SonyModel.xm5,
@@ -768,6 +803,10 @@ final class SonyHeadphoneController {
         if gattRoute != nil, functions?.contains(0xB2) == true {
             gatt.receive(frame.payload)
             if !gatt.busy { gattTimeout?.cancel() }
+        }
+        if gestures.busy {
+            if gestureRoute != matchingRoute { stopGestures() }
+            gestures.receive(frame.payload)
         }
         motionAudit?.receive(frame.payload)
         for reply in settings.receive(frame.payload) { send(reply) }

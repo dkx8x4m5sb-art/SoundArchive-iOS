@@ -1,8 +1,12 @@
-# Sound Archive v0.13.1
+# Sound Archive v0.13.2
 
 适用于 iOS 26 和 iPadOS 26 的独立 Sony 耳机控制与数据档案工具。App 使用系统提供的配件通道，可导入你选择的 Sound Connect 数据包，不能直接读取其他 App 的沙盒。
 
 ## 耳机
+
+空间音频实验室 → 点头与摇头测试。WF-1000XM5 通过 MDR 控制通道报告 FF 能力后，可单独测试 20 秒。戴好双耳，面向前方交替点头和摇头，无需拨打电话。离开页面、切到后台或切换输出会请求结束，若意外断连则无法确认退出。不会更改手势开关或模拟接听电话。
+
+[Sony 手势说明](https://helpguide.sony.net/mdr/hpc/v1/en/contents/TP1001274110.html) · [社区整理的 MDR v2 表 1](https://github.com/mos9527/SonyHeadphonesClient/blob/04fedecb36ba26f57b0523962da947a1fa80ceb4/libmdr/include/mdr/Generated/ProtocolV2T1.hpp#L9001)。训练请求 F4/10，状态 F5/10，动作 F9/10。该实验仅统计离散事件，不能由此推算航向、角速度或连续姿态。实际回报依耳机固件而定。
 
 在系统蓝牙中连接耳机，再打开「耳机」标签。如果控制通道已被占用，先退出 Sound Connect。通道握手成功后才显示「已连接」。右上角菜单可以刷新、断开和查看诊断。
 
@@ -183,7 +187,7 @@ xcodebuild -project SoundArchive.xcodeproj \
 
 仓库内 `.github/workflows/ios.yml` 使用 `macos-26` runner，直接对仓库中的源码执行 XcodeGen 与构建。
 
-推送到 `main` 或在指定分支手动运行构建工作流，可得到未签名的 `SoundArchive-unsigned-v0.13.1.ipa`。安装到真机还需要签名。运行 `.github/workflows/simulator-test.yml` 可在 iPhone 模拟器执行单元测试、界面巡检和端到端导入断言。
+推送到 `main` 或在指定分支手动运行构建工作流，可得到未签名的 `SoundArchive-unsigned-v0.13.2.ipa`。安装到真机还需要签名。运行 `.github/workflows/simulator-test.yml` 可在 iPhone 模拟器执行单元测试、界面巡检和端到端导入断言。
 
 ## 隐私与数据安全
 

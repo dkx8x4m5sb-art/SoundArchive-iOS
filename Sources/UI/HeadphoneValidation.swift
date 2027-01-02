@@ -8,7 +8,7 @@ struct HeadphoneValidation: View {
             TrackerOptions(lab: lab)
             if lab.clip?.kind == .demo {
                 Button("定点验证左右转头", systemImage: "scope") { lab.testHeadTurn() }
-                    .disabled(lab.loading || lab.probing || SonyHeadphoneController.shared.gatt.busy)
+                    .disabled(lab.loading || lab.probing || SonyHeadphoneController.shared.labBusy)
                 Text("将关闭自动绕行，循环播放正前方的雨声。先正视前方，收到姿态后缓慢向两侧各转约 20°，每侧停半秒。")
                     .font(.footnote).foregroundStyle(.secondary)
             }

@@ -99,7 +99,7 @@ final class SpatialLab {
     /// 只使用正在连接的耳机。固定雨声供听感核对，左右验证使用未经预测的实际角度。
     func testHeadTurn() {
         guard !active, !loading, !probing, renderer == .app, mode == .headphones,
-              clip?.kind == .demo, !SonyHeadphoneController.shared.gatt.busy else { return }
+              clip?.kind == .demo, !SonyHeadphoneController.shared.labBusy else { return }
         guard output != nil else { message = LabError.headphones.localizedDescription; return }
         orbit = false
         center = 0
@@ -111,6 +111,7 @@ final class SpatialLab {
     }
 
     func probe() {
+        guard !SonyHeadphoneController.shared.labBusy else { return }
         guard !active, !probing, !loading, output != nil else {
             diagnostic = "请先连接耳机，并在控制中心选择它作为输出。"
             return
@@ -329,7 +330,7 @@ final class SpatialLab {
     }
 
     func start() {
-        guard let clip, !active, !loading, !probing, !SonyHeadphoneController.shared.gatt.busy else { return }
+        guard let clip, !active, !loading, !probing, !SonyHeadphoneController.shared.labBusy else { return }
         message = ""
         waiting = true
         task = Task {

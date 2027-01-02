@@ -143,8 +143,9 @@ struct SpatialLabView: View {
         .navigationTitle("空间音频实验室")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { lab.open() }
-        .onDisappear { lab.close() }
+        .onDisappear { SonyHeadphoneController.shared.stopGestures(); lab.close() }
         .onChange(of: phase) { _, next in
+            if next != .active { SonyHeadphoneController.shared.stopGestures() }
             if next == .background { lab.stop(); lab.cancelWork() }
             if next == .active { lab.routeChanged() }
         }
@@ -153,7 +154,7 @@ struct SpatialLabView: View {
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.spatialPlaybackCapabilitiesChangedNotification)
             .receive(on: RunLoop.main)) { _ in lab.refreshOutput() }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
-            .receive(on: RunLoop.main)) { _ in lab.stop() }
+            .receive(on: RunLoop.main)) { _ in SonyHeadphoneController.shared.stopGestures(); lab.stop() }
         .sheet(isPresented: $picker) {
             DocumentPicker(contentTypes: [.audio], onPick: { url in
                 picker = false

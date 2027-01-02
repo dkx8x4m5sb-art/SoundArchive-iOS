@@ -87,6 +87,39 @@ struct ExternalListening: View {
         }
     }
 
+    @ViewBuilder private var gestureTest: some View {
+        let test = controller.gestures
+        if test.busy {
+            Button("结束动作测试", systemImage: "stop.circle") { controller.stopGestures() }
+                .disabled(test.phase == .stopping)
+        } else if device != nil, controller.displayName == SonyModel.xm5,
+                  controller.settings.functions.contains(0xff) {
+            Button("点头与摇头测试", systemImage: "person.wave.2") { controller.startGestures() }
+                .disabled(lab.probing || lab.loading || lab.active || controller.labBusy)
+            Text("戴好双耳，正视前方，交替点头和摇头。无需来电，20 秒后自动请求结束。动作事件不提供连续转头角度。")
+                .font(.footnote).foregroundStyle(.secondary)
+            if !controller.gestureNotice.isEmpty {
+                Text(controller.gestureNotice).font(.footnote).foregroundStyle(.secondary)
+            }
+        } else {
+            Text("点头与摇头测试需要连接 WF-1000XM5 控制通道、选为音频输出，并由耳机报告动作训练能力。")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        if test.phase != .idle {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(test.status).font(.subheadline)
+                HStack {
+                    Text("点头 \(test.nods) 次")
+                    Spacer()
+                    Text("摇头 \(test.shakes) 次")
+                }.font(.headline).monospacedDigit()
+                Text(test.lastAction.isEmpty ? "尚未收到动作事件" : "最近动作 · " + test.lastAction)
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if !test.busy { ShareLink("分享动作测试结果", item: test.report) }
+        }
+    }
+
     var body: some View {
         Section {
             LabeledContent("音频输出", value: lab.outputName)
@@ -96,20 +129,21 @@ struct ExternalListening: View {
             }
             if let device, !lab.probing, !lab.active, controller.displayName == SonyModel.xm5,
                controller.settings.functions.contains(0xB2) {
-                gattControls(route: device)
+                gattControls(route: device).disabled(controller.gestures.busy)
             }
             if lab.renderer == .system || lab.mode != .headphones {
                 TrackerOptions(lab: lab)
             }
             Button(lab.probing ? "检测中，请左右转头…" : "检测耳机传感器直连", systemImage: "gyroscope") {
                 lab.probe()
-            }.disabled(lab.probing || lab.active || lab.loading || controller.gatt.busy)
+            }.disabled(lab.probing || lab.active || lab.loading || controller.labBusy)
             Text("检测时会通过已连接的 WF-1000XM5 控制通道读取蓝牙连接和传感器优化状态，不更改这两项设置。")
                 .font(.footnote).foregroundStyle(.secondary)
             if !lab.diagnostic.isEmpty && !lab.active {
                 Text("上次检测\n" + lab.diagnostic).font(.footnote).textSelection(.enabled)
                 if !lab.probing { ShareLink("分享脱敏检测结果", item: lab.diagnostic) }
             }
+            gestureTest
             DisclosureGroup("耳机硬件 EQ 试听") {
                 if device != nil, let current = eq.current {
                     LabeledContent("耳机当前预设", value: eq.name(for: current))

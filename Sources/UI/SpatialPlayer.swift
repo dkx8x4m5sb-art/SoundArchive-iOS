@@ -67,7 +67,7 @@ struct SpatialTransport: View {
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
                 .disabled(lab.clip == nil || lab.loading || lab.probing ||
-                          (!lab.active && SonyHeadphoneController.shared.gatt.busy))
+                          (!lab.active && SonyHeadphoneController.shared.labBusy))
 
                 Button {
                     lab.stop()
