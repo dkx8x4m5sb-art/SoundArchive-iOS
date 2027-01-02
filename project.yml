@@ -28,6 +28,13 @@ targets:
         # INFOPLIST_KEY_ 对这两个自定义/文档共享键不起作用，直接写进 Info.plist。
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Local Audio
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.audio
+              - org.xiph.flac
         CFBundleURLTypes:
           - CFBundleURLName: com.dkx8x4m5sb.soundarchive
             CFBundleURLSchemes:
@@ -51,7 +58,7 @@ targets:
         SWIFT_VERSION: "6.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         IPHONEOS_DEPLOYMENT_TARGET: "26.0"
-        MARKETING_VERSION: "0.13.2"
+        MARKETING_VERSION: "0.13.3"
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Sound Archive
@@ -79,7 +86,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.dkx8x4m5sb.soundarchive.tests
         SWIFT_VERSION: "6.0"
         IPHONEOS_DEPLOYMENT_TARGET: "26.0"
-        MARKETING_VERSION: "0.13.2"
+        MARKETING_VERSION: "0.13.3"
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGN_STYLE: Automatic

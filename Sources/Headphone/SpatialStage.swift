@@ -1,5 +1,6 @@
 import Foundation
 import AVFAudio
+import AudioToolbox
 import simd
 
 /// 右转为正，仰头为正。听众固定朝向 -Z，将房间中的声源换算到头部坐标系。
@@ -71,7 +72,7 @@ enum LabError: LocalizedError {
         case .noMotion: return "iOS 未提供连续的耳机姿态。可检测耳机直连或选择静态声场。"
         case .playback: return "iPhone 未能播放此声道布局，请改用 App 声场或原始音频。"
         case .separation: return "声部分离缓冲区或频谱初始化失败，请选择较短的音频。"
-        case .audioFile: return "请选择可读取的单声道或双声道音频，最长 10 分钟，最多 1,600 万帧。"
+        case .audioFile: return "请选择可读取的单声道或双声道音频，最长 10 分钟。请确认文件已下载且未受保护。"
         case .headphones: return "请先在控制中心选择耳机作为音频输出。"
         case .permission: return "没有摄像头权限。可在系统设置中允许访问，或切换到手动模式。"
         case .unavailable: return "此设备不支持所选的追踪方式，请切换模式。"
@@ -100,16 +101,36 @@ final class SpatialClip: @unchecked Sendable {
         self.title = title
     }
 
+    static func previewRate(frames: Int64, rate: Double) throws -> Double {
+        guard frames > 0, (8000...384000).contains(rate),
+              Double(frames) / rate <= 600 else { throw LabError.audioFile }
+        if rate <= 96000 && frames <= 16_000_000 { return rate }
+        guard let result = [48000.0, 44100, 32000, 24000].first(where: {
+            $0 <= rate && ceil(Double(frames) * $0 / rate) <= 16_000_000
+        }) else { throw LabError.audioFile }
+        return result
+    }
+
     static func load(_ url: URL) throws -> SpatialClip {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
-        let format = file.processingFormat
-        guard (1...2).contains(format.channelCount), file.length > 0, file.length <= 16_000_000,
-              Double(file.length) / format.sampleRate <= 600, (8000...96000).contains(format.sampleRate),
-              let mono = AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 1),
+        let source = file.processingFormat
+        let rate = try previewRate(frames: file.length, rate: source.sampleRate)
+        guard (1...2).contains(source.channelCount),
+              let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: source.channelCount),
+              let mono = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1),
               let block = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8192) else { throw LabError.audioFile }
-        let length = AVAudioFrameCount(file.length)
+        // Core Audio decodes and resamples in blocks without allocating a full high-rate PCM copy.
+        var reader: ExtAudioFileRef?
+        defer { if let reader { ExtAudioFileDispose(reader) } }
+        if rate != source.sampleRate {
+            guard ExtAudioFileOpenURL(url as CFURL, &reader) == noErr, let reader,
+                  ExtAudioFileSetProperty(reader, kExtAudioFileProperty_ClientDataFormat,
+                      UInt32(MemoryLayout<AudioStreamBasicDescription>.size), format.streamDescription) == noErr
+            else { throw LabError.audioFile }
+        }
+        let length = AVAudioFrameCount(ceil(Double(file.length) * rate / source.sampleRate))
         let outputs = try (0..<Int(format.channelCount)).map { _ -> AVAudioPCMBuffer in
             guard let buffer = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: length) else { throw LabError.audioFile }
             return buffer
@@ -117,7 +138,16 @@ final class SpatialClip: @unchecked Sendable {
         var offset: AVAudioFrameCount = 0
         while offset < length {
             try Task.checkCancellation()
-            try file.read(into: block, frameCount: min(block.frameCapacity, length - offset))
+            var count = min(block.frameCapacity, length - offset)
+            if let reader {
+                block.frameLength = count
+                guard ExtAudioFileRead(reader, &count, block.mutableAudioBufferList) == noErr else {
+                    throw LabError.audioFile
+                }
+                block.frameLength = count
+            } else {
+                try file.read(into: block, frameCount: count)
+            }
             guard block.frameLength > 0, let input = block.floatChannelData else { break }
             for (index, output) in outputs.enumerated() {
                 let samples = UnsafeBufferPointer(start: input[index], count: Int(block.frameLength))
@@ -128,7 +158,8 @@ final class SpatialClip: @unchecked Sendable {
         }
         guard offset > 0 else { throw LabError.audioFile }
         for buffer in outputs { buffer.frameLength = offset }
-        return SpatialClip(outputs, title: url.deletingPathExtension().lastPathComponent)
+        let notice = reader == nil ? "" : "试听已从 \(Int(source.sampleRate)) Hz 转为 \(Int(rate)) Hz，原文件不变。"
+        return SpatialClip(outputs, title: url.deletingPathExtension().lastPathComponent, notice: notice)
     }
 
     /// 非音乐的宽频沙沙声，带不规则的短促脉冲，便于比较定位。

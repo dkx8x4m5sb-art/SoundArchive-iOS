@@ -4,6 +4,8 @@ import Combine
 import UniformTypeIdentifiers
 
 struct SpatialLabView: View {
+    var initialAudio: URL? = nil
+    @State private var openedDocument = false
     @Environment(\.scenePhase) private var phase
     @State private var lab = SpatialLab()
     @State private var picker = false
@@ -121,7 +123,7 @@ struct SpatialLabView: View {
                     }
                 }
             } header: { Text("试听与分析") } footer: {
-                Text("选择无保护的本地音乐即可分层。快速分层按频谱和声像估算，AI 四声部分离人声、贝斯、鼓和其他乐器，六声部另分出吉他与钢琴。音频只在本机处理。最长 10 分钟且不超过 1,600 万帧。")
+                Text("可从「文件」选择 FLAC 等无保护的本地音频。快速分层按频谱和声像估算，AI 四声部分离人声、贝斯、鼓和其他乐器，六声部另分出吉他与钢琴。音频只在本机处理。支持单、双声道，最长 10 分钟。高采样率或较长音频可能降采样，原文件不变。")
             }
 
             if let clip = lab.clip, clip.split && !lab.loading {
@@ -142,7 +144,10 @@ struct SpatialLabView: View {
         }
         .navigationTitle("空间音频实验室")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { lab.open() }
+        .onAppear {
+            lab.open(initialAudio: openedDocument ? nil : initialAudio)
+            openedDocument = true
+        }
         .onDisappear { SonyHeadphoneController.shared.stopGestures(); lab.close() }
         .onChange(of: phase) { _, next in
             if next != .active { SonyHeadphoneController.shared.stopGestures() }
@@ -156,9 +161,9 @@ struct SpatialLabView: View {
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
             .receive(on: RunLoop.main)) { _ in SonyHeadphoneController.shared.stopGestures(); lab.stop() }
         .sheet(isPresented: $picker) {
-            DocumentPicker(contentTypes: [.audio], onPick: { url in
+            DocumentPicker(contentTypes: [UTType.audio, UTType(filenameExtension: "flac")].compactMap { $0 }, onPick: { url in
                 picker = false
-                lab.load(url)
+                lab.load(url, pickerCopy: true)
             }, onCancel: { picker = false })
         }
         .sheet(item: $lab.exported) { result in

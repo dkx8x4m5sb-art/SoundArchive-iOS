@@ -193,20 +193,20 @@ final class SpatialLab {
         }
     }
 
-    func open() {
+    func open(initialAudio: URL? = nil) {
         routeChanged()
         modelReady = StemSeparator.hasModel; sixReady = StemSeparator.hasSix
-        if clip == nil && !loading { load(nil) }
+        if clip == nil && !loading { load(initialAudio) }
     }
 
-    func load(_ url: URL?) {
+    func load(_ url: URL?, pickerCopy: Bool = false) {
         guard !loading else { return }
         process("准备试听") { _ in
             if let url {
                 // DocumentPicker(asCopy: true) 会将副本交给 App；仅清除系统临时目录中的副本。
                 defer {
                     let root = URL.temporaryDirectory.resolvingSymlinksInPath().path + "/"
-                    if url.resolvingSymlinksInPath().path.hasPrefix(root) { try? FileManager.default.removeItem(at: url) }
+                    if pickerCopy, url.resolvingSymlinksInPath().path.hasPrefix(root) { try? FileManager.default.removeItem(at: url) }
                 }
                 return try SpatialClip.load(url)
             }

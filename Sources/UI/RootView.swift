@@ -9,6 +9,11 @@ struct RootView: View {
     @State private var selectedTab = 0
     @State private var discoverSection = 0
     @State private var alertMessage: String?
+    private struct AudioDocument: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
+    @State private var document: AudioDocument?
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -32,6 +37,20 @@ struct RootView: View {
             }
             .tabItem { Label("设置", systemImage: "gearshape") }
             .tag(2)
+        }
+        .onOpenURL { url in
+            guard url.isFileURL else { return }
+            document = AudioDocument(url: url)
+        }
+        .sheet(item: $document) { audio in
+            NavigationStack {
+                SpatialLabView(initialAudio: audio.url)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { document = nil }
+                        }
+                    }
+            }.id(audio.id)
         }
         .task { await runAutomationIfNeeded() }
         .task(id: phase == .active && musicEnabled) {

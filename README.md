@@ -1,4 +1,4 @@
-# Sound Archive v0.13.2
+# Sound Archive v0.13.3
 
 适用于 iOS 26 和 iPadOS 26 的独立 Sony 耳机控制与数据档案工具。App 使用系统提供的配件通道，可导入你选择的 Sound Connect 数据包，不能直接读取其他 App 的沙盒。
 
@@ -53,7 +53,7 @@
 
 ### 音乐分析
 
-选择「文件」中未加保护的单、双声道音频，最长 10 分钟且不超过 1600 万帧。「快速分层」离线采用短时傅里叶变换、左右声道相关性和谱通量估算中置、低频、瞬态及伴奏。各层可能包含多种乐器。
+可从「文件」中选择用 Sound Archive 打开 FLAC，或在空间音频实验室选择本地音频。支持系统可解码的无保护单、双声道音频，最长 10 分钟。超过 96 kHz 或 1600 万帧时，按时长降采样至 48、44.1、32 或 24 kHz，仅处理内存中的试听副本。「快速分层」离线采用短时傅里叶变换、左右声道相关性和谱通量估算中置、低频、瞬态及伴奏。各层可能包含多种乐器。
 
 「AI 六声部分离」使用 [HTDemucs 6S Core ML](https://huggingface.co/GOVO/HTDemucs_6S_CoreML/tree/f7f11bf599d5aa5fd5af0355ea7bffec72c0b7b8)，单独下载约 77 MB，新增吉他和钢琴，保留两者的立体声。可分别静音或独听，独听优先。
 
@@ -187,7 +187,7 @@ xcodebuild -project SoundArchive.xcodeproj \
 
 仓库内 `.github/workflows/ios.yml` 使用 `macos-26` runner，直接对仓库中的源码执行 XcodeGen 与构建。
 
-推送到 `main` 或在指定分支手动运行构建工作流，可得到未签名的 `SoundArchive-unsigned-v0.13.2.ipa`。安装到真机还需要签名。运行 `.github/workflows/simulator-test.yml` 可在 iPhone 模拟器执行单元测试、界面巡检和端到端导入断言。
+推送到 `main` 或在指定分支手动运行构建工作流，可得到未签名的 `SoundArchive-unsigned-v0.13.3.ipa`。安装到真机还需要签名。运行 `.github/workflows/simulator-test.yml` 可在 iPhone 模拟器执行单元测试、界面巡检和端到端导入断言。
 
 ## 隐私与数据安全
 

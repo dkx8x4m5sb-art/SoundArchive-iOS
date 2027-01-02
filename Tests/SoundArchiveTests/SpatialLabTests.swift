@@ -22,6 +22,34 @@ final class SpatialLabTests: XCTestCase {
         XCTAssertTrue((0...1).contains(step.yaw))
     }
 
+    func testFLACPreviewRates() throws {
+        XCTAssertEqual(try SpatialClip.previewRate(frames: 96000 * 240, rate: 96000), 48000)
+        XCTAssertEqual(try SpatialClip.previewRate(frames: 44100 * 600, rate: 44100), 24000)
+        XCTAssertThrowsError(try SpatialClip.previewRate(frames: 44100 * 600 + 1, rate: 44100))
+    }
+
+    // 250 ms constant test signals, left +1/8, right -1/4.
+    func testFLACFiles() throws {
+        for (name, encoded, expectedRate) in [
+            ("test.flac", "ZkxhQwAAACISABIAAAAOAAAQCsRC8AAAKxFol4e6ZQBmGL57wu1JE21WhAAALAwAAABMYXZmNjEuNy4xMDMBAAAAFAAAAGVuY29kZXI9TGF2ZjYxLjcuMTAz//hZGABrAQARAQAPvLn/+FkYAWwBABEBAA8rzP/4eRgCBxDLAQARAQAPOYQ=", 44100.0),
+            ("test.FLAC", "ZkxhQwAAACJAAEAAAAAQAAASLuADcAAAu4BBfVEp0Ku4CXLJCoYG6cgjhAAALAwAAABMYXZmNjEuNy4xMDMBAAAAFAAAAGVuY29kZXI9TGF2ZjYxLjcuMTAz//jjHABSAQAAEQEAAA8eSP/44xwBVQEAABEBAAAPbXz/+HMcAjt/QQEAABEBAAAPIZM=", 48000.0)
+        ] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + name)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let bytes = try XCTUnwrap(Data(base64Encoded: encoded))
+            try bytes.write(to: url)
+            let clip = try SpatialClip.load(url)
+            XCTAssertEqual(clip.channels.count, 2)
+            XCTAssertEqual(clip.rate, expectedRate)
+            XCTAssertEqual(clip.duration, 0.25, accuracy: 0.005)
+            XCTAssertEqual(clip.notice.isEmpty, expectedRate == 44100)
+            XCTAssertEqual(try Data(contentsOf: url), bytes)
+            guard clip.frames > 5000, clip.channels.count == 2 else { return XCTFail("Short decode") }
+            XCTAssertEqual(clip.channels[0].floatChannelData![0][5000], 0.125, accuracy: 0.002)
+            XCTAssertEqual(clip.channels[1].floatChannelData![0][5000], -0.25, accuracy: 0.002)
+        }
+    }
+
     func testStereoFile() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
         defer { try? FileManager.default.removeItem(at: url) }
