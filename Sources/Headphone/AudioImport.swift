@@ -38,6 +38,12 @@ extension SpatialClip {
         } catch { throw AudioImportFailure("文件读取失败，请先下载到本机", error) }
         guard !signature.isEmpty else { throw AudioImportFailure("文件为空，请重新下载。") }
         let flac = url.pathExtension.lowercased() == "flac" || signature == Data("fLaC".utf8)
+        if signature == Data("DSD ".utf8) || signature == Data("FRM8".utf8) {
+            throw AudioImportFailure("检测到 DSD 文件。请先转换为 PCM 编码的 FLAC 或 WAV。")
+        }
+        if flac && url.withUnsafeFileSystemRepresentation({ sa_flac_has_dop($0) != 0 }) {
+            throw AudioImportFailure("检测到 DoP 封装的 DSD。为避免噪声已停止导入，请使用 PCM 编码的 FLAC 或 WAV。")
+        }
         do {
             return try systemDecode(url, requireComplete: flac)
         } catch is CancellationError { throw CancellationError() }

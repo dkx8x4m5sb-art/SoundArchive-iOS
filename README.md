@@ -53,7 +53,7 @@
 
 ### 音乐分析
 
-可从「文件」中选择用 Sound Archive 打开 FLAC，或在空间音频实验室选择本地音频。支持无保护单、双声道音频，最长 10 分钟。系统无法解码 FLAC 时会用 [dr_flac](https://github.com/mackron/dr_libs/blob/45b0d43457fbfa531080f960d810561fac4fad1f/dr_flac.h)（MIT-0）分块读取，长 FLAC 仅载入前 10 分钟。导入使用本地临时副本，备用解码还需临时 PCM 存储空间，结束后清理。超过 96 kHz 或 1600 万帧时，按时长降采样至 48、44.1、32 或 24 kHz，不修改原文件。「快速分层」离线采用短时傅里叶变换、左右声道相关性和谱通量估算中置、低频、瞬态及伴奏。各层可能包含多种乐器。
+可从「文件」中选择用 Sound Archive 打开 FLAC，或在空间音频实验室选择本地音频。支持无保护单、双声道音频，最长 10 分钟。文件名中的 DSD 不影响导入。检测到标准 DoP 标记或原生 DSD 时会提示先转换为 PCM。系统无法解码 FLAC 时会用 [dr_flac](https://github.com/mackron/dr_libs/blob/45b0d43457fbfa531080f960d810561fac4fad1f/dr_flac.h)（MIT-0）分块读取，长 FLAC 仅载入前 10 分钟。导入使用本地临时副本，备用解码还需临时 PCM 存储空间，结束后清理。超过 96 kHz 或 1600 万帧时，按时长降采样至 48、44.1、32 或 24 kHz，不修改原文件。「快速分层」离线采用短时傅里叶变换、左右声道相关性和谱通量估算中置、低频、瞬态及伴奏。各层可能包含多种乐器。
 
 「AI 六声部分离」使用 [HTDemucs 6S Core ML](https://huggingface.co/GOVO/HTDemucs_6S_CoreML/tree/f7f11bf599d5aa5fd5af0355ea7bffec72c0b7b8)，单独下载约 77 MB，新增吉他和钢琴，保留两者的立体声。可分别静音或独听，独听优先。
 

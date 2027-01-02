@@ -161,9 +161,9 @@ struct SpatialLabView: View {
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
             .receive(on: RunLoop.main)) { _ in SonyHeadphoneController.shared.stopGestures(); lab.stop() }
         .sheet(isPresented: $picker) {
-            DocumentPicker(contentTypes: [UTType.audio, UTType(filenameExtension: "flac")].compactMap { $0 }, onPick: { url in
+            DocumentPicker(contentTypes: [UTType.audio, UTType(filenameExtension: "flac")].compactMap { $0 }, asCopy: false, onPick: { url in
                 picker = false
-                lab.load(url, pickerCopy: true)
+                lab.load(url)
             }, onCancel: { picker = false })
         }
         .sheet(item: $lab.exported) { result in

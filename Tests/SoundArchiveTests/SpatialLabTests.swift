@@ -69,6 +69,20 @@ final class SpatialLabTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), data)
     }
 
+    func testDoPMarkerCheckPrecedesRateConversion() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "_DSD.flac")
+        defer { try? FileManager.default.removeItem(at: url) }
+        // Synthetic stereo DoP markers in a 24-bit FLAC, not a music sample.
+        try XCTUnwrap(Data(base64Encoded: "ZkxhQwAAACJAAEAAAAFOAAFOKxEDcAAAAQBKUTikwL0InWMxEIdN4o7chAAALAwAAABMYXZmNjEuNy4xMDMBAAAAFAAAAGVuY29kZXI9TGF2ZjYxLjcuMTAz//iCjAAdTgVpafqWlgVpafqWlgVpafqWlgVpafqWluZSrZO5S4rfRk7Nvb27/twgdPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLtPLsAAAAAAYoA==")).write(to: url)
+        XCTAssertThrowsError(try SpatialClip.importDocument(url)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("DoP"))
+        }
+        try XCTUnwrap(Data(base64Encoded: "ZkxhQwAAACJAAEAAAAAQAAASLuADcAAAu4BBfVEp0Ku4CXLJCoYG6cgjhAAALAwAAABMYXZmNjEuNy4xMDMBAAAAFAAAAGVuY29kZXI9TGF2ZjYxLjcuMTAz//jjHABSAQAAEQEAAA8eSP/44xwBVQEAABEBAAAPbXz/+HMcAjt/QQEAABEBAAAPIZM=")).write(to: url)
+        let clip = try SpatialClip.importDocument(url)
+        XCTAssertEqual(clip.rate, 48000)
+        XCTAssertTrue(clip.title.hasSuffix("_DSD"))
+    }
+
     func testInvalidFLACImportMessages() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".flac")
         defer { try? FileManager.default.removeItem(at: url) }

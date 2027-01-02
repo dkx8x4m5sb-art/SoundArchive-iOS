@@ -199,15 +199,10 @@ final class SpatialLab {
         if clip == nil && !loading { load(initialAudio) }
     }
 
-    func load(_ url: URL?, pickerCopy: Bool = false) {
+    func load(_ url: URL?) {
         guard !loading else { return }
         process("准备试听") { _ in
             if let url {
-                // DocumentPicker(asCopy: true) 会将副本交给 App；仅清除系统临时目录中的副本。
-                defer {
-                    let root = URL.temporaryDirectory.resolvingSymlinksInPath().path + "/"
-                    if pickerCopy, url.resolvingSymlinksInPath().path.hasPrefix(root) { try? FileManager.default.removeItem(at: url) }
-                }
                 return try SpatialClip.importDocument(url)
             }
             return try SpatialClip.demo()

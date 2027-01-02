@@ -14,13 +14,15 @@ import UniformTypeIdentifiers
 /// 再把沙盒内的 URL 交给回调，从根上消除这类失败。
 struct DocumentPicker: UIViewControllerRepresentable {
     let contentTypes: [UTType]
+    // Audio already materializes a coordinated copy, so use the original security-scoped URL.
+    var asCopy = true
     let onPick: (URL) -> Void
     let onCancel: () -> Void
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let controller = UIDocumentPickerViewController(
             forOpeningContentTypes: contentTypes,
-            asCopy: true
+            asCopy: asCopy
         )
         controller.allowsMultipleSelection = false
         controller.delegate = context.coordinator
