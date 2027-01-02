@@ -1,41 +1,5 @@
 import CoreBluetooth
 import Foundation
-import simd
-
-/// Android Head Tracker v1/v2，标准 16 位旋转向量、角速度与坐标系重置计数。
-struct TrackerPacket {
-    let pose: HeadPose
-    let epoch: UInt8
-    let velocity: SIMD3<Double>
-
-    static func validMap(_ data: Data) -> Bool {
-        let tags: [[UInt8]] = [[5,0x20],[0x0a,8,3],[0x85,1],[0x0a,0x44,5],
-                               [0x0a,0x45,5],[0x0a,0x46,5],[0x16,1,0x80],[0x26,0xff,0x7f],
-                               [0x75,16],[0x95,3]]
-        return tags.allSatisfy { data.range(of: Data($0)) != nil }
-    }
-
-    init?(_ data: Data) {
-        guard data.count == 13 else { return nil }
-        let bytes = Array(data)
-        func axis(_ i: Int) -> Double {
-            let value = UInt16(bytes[i]) | (UInt16(bytes[i+1]) << 8)
-            return Double(Int16(bitPattern: value)) * Double.pi / 32767
-        }
-        let v = SIMD3<Double>(axis(0),axis(2),axis(4))
-        let angle = simd_length(v)
-        guard angle <= Double.pi + 0.001 else { return nil }
-        let q = simd_quatd(angle: angle, axis: angle > 0 ? v / angle : SIMD3<Double>(0,0,1))
-        let nose = q.act(SIMD3<Double>(0,1,0))
-        let right = q.act(SIMD3<Double>(1,0,0))
-        let up = q.act(SIMD3<Double>(0,0,1))
-        pose = HeadPose(yaw: atan2(nose.x,nose.y) * 180 / .pi,
-                        pitch: asin(min(1,max(-1,nose.z))) * 180 / .pi,
-                        roll: atan2(-right.z,up.z) * 180 / .pi)
-        velocity = SIMD3<Double>(axis(6),axis(8),axis(10)) * (32 / Double.pi)
-        epoch = bytes[12]
-    }
-}
 
 /// 仅接受完整型号或认证代号，拒绝其他人自定义名称中的型号子串。
 struct TrackerDiscovery {
@@ -46,7 +10,7 @@ struct TrackerDiscovery {
         return id
     }
 
-    mutating func observe(id: UUID, local: String?, cached: String?, canConnect: Bool) {
+    static func matchesXM5(local: String?, cached: String?) -> Bool {
         func key(_ raw: String) -> String {
             var value = raw.uppercased().filter { $0.isLetter || $0.isNumber }
             if value.hasPrefix("LE") { value.removeFirst(2) }
@@ -54,7 +18,11 @@ struct TrackerDiscovery {
             return value
         }
         let keys = [local, cached].compactMap { $0 }.map(key).filter { !$0.isEmpty }
-        guard !keys.isEmpty, keys.allSatisfy({ $0 == "WF1000XM5" || $0 == "YY2963" }) else { return }
+        return !keys.isEmpty && keys.allSatisfy { $0 == "WF1000XM5" || $0 == "YY2963" }
+    }
+
+    mutating func observe(id: UUID, local: String?, cached: String?, canConnect: Bool) {
+        guard Self.matchesXM5(local: local, cached: cached) else { return }
         matched.insert(id)
         if canConnect { connectable.insert(id) }
     }
@@ -85,14 +53,41 @@ struct TrackerRecall {
     }
 }
 
+/// 按服务实例隔离 Report Map、引用和身份。相同的 UUID 不能跨服务配对。
+@MainActor
+private final class ReportService {
+    let service: CBService
+    let primary: Bool
+    var enumerated = false
+    var reportMap: CBCharacteristic?
+    var map = Data()
+    var layouts = [TrackerLayout]()
+    var expectedReferences = 0
+    var references = [Data: [CBCharacteristic]]()
+    var markers = [TrackerLayout: Data]()
+    var requested = Set<UInt8>()
+    init(_ service: CBService, primary: Bool) {
+        self.service = service
+        self.primary = primary
+    }
+    func unique(_ id: UInt8, type: UInt8) -> CBCharacteristic? {
+        guard let list = references[Data([id,type])], list.count == 1 else { return nil }
+        return list.first
+    }
+}
+
 /// 常规路径只连接系统已连接配件。单独授权的前台搜索只读，禁止写入控制报告。
 @MainActor
 final class SonyMotionLink: NSObject, @preconcurrency CBCentralManagerDelegate, @preconcurrency CBPeripheralDelegate {
     private var manager: CBCentralManager?
     private var device: CBPeripheral?
     private var input: CBCharacteristic?
-    private var verifiedMap = false
-    private var verifiedName = false
+    private var checks = [ObjectIdentifier: ReportService]()
+    private var layout: TrackerLayout?
+    private var failedChecks = 0
+    private var notifications = 0
+    private var rejected = 0
+    private var numbered = 0
     private var subscribed = false
     private var allowStart = false
     private var control: CBCharacteristic?
@@ -124,7 +119,7 @@ final class SonyMotionLink: NSObject, @preconcurrency CBCentralManagerDelegate, 
         self.route = route
         allowSearch = search
         model = SonyModel.name(name)
-        allowStart = activate && model == "WF-1000XM5"
+        allowStart = activate && model == SonyModel.xm5 && TrackerDiscovery.matchesXM5(local: name, cached: nil)
         guard model.hasPrefix("WF-") || model.hasPrefix("WH-") else {
             status = "未识别 Sony 蓝牙输出型号"
             return
@@ -160,6 +155,7 @@ final class SonyMotionLink: NSObject, @preconcurrency CBCentralManagerDelegate, 
         shutdown?.cancel()
         shutdown = nil
         if let device {
+            if let input, input.isNotifying, device.state == .connected { device.setNotifyValue(false, for: input) }
             device.delegate = nil
             manager?.cancelPeripheralConnection(device)
         }
@@ -180,13 +176,14 @@ final class SonyMotionLink: NSObject, @preconcurrency CBCentralManagerDelegate, 
         var serviceIDs = ["1800","1801","180A","180F","1812","184E","1850","1844","1846","1853","FE2C"]
         if allowSearch && model == SonyModel.xm5 {
             // 实测的 Sony 配件服务只作为系统查找条件，不凭 UUID 认定设备身份或写入。
-            serviceIDs += ["5B833E06-6BC7-4802-8E9A-723CECA4BD8F", "5B833E26-6BC7-4802-8E9A-723CECA4BD8F",
-                           "5B833E27-6BC7-4802-8E9A-723CECA4BD8F", "45C93E07-D90D-4B93-A9DB-91E5DD734E35",
-                           "76C13020-FE8F-416A-B4C3-EE59D3EF95DC", "F76ACB00-7CAB-495F-BB1A-E664598FD77F"]
+            serviceIDs += TrackerServices.sony
         }
         let ids = serviceIDs.map { CBUUID(string: $0) }
         let connected = central.retrieveConnectedPeripherals(withServices: ids)
-        let matches = connected.filter { SonyModel.name($0.name ?? "") == model }
+        let matches = connected.filter {
+            if model == SonyModel.xm5 { return TrackerDiscovery.matchesXM5(local: nil, cached: $0.name) }
+            return SonyModel.name($0.name ?? "") == model
+        }
         lookup = "已连接服务匹配 \(matches.count) 个"
         if matches.isEmpty && allowSearch && model == SonyModel.xm5 {
             allowStart = false
@@ -297,39 +294,120 @@ final class SonyMotionLink: NSObject, @preconcurrency CBCentralManagerDelegate, 
         if allowSearch && model == SonyModel.xm5 {
             Self.recall.remember(route: route, id: peripheral.identifier, services: services)
         }
-        guard let hid = list.first(where: { $0.uuid == CBUUID(string:"1812") }) else {
-            status = "未公开 HID 头追服务"
-            return
+        let hid = list.filter { $0.uuid.uuidString == TrackerServices.hid }
+        status = hid.isEmpty ? "未公开主 HID 服务，检查标准报告" : "核对 HID 描述"
+        // 服务的主从关系由固件决定。只在明确的 Sony 服务中查找标准报告和被包含的 HID。
+        for service in list where TrackerServices.mayInspect(service.uuid.uuidString, xm5: model == SonyModel.xm5) {
+            inspect(service, on: peripheral, primary: service.isPrimary)
+            if hid.isEmpty && service.uuid.uuidString != TrackerServices.hid {
+                peripheral.discoverIncludedServices([CBUUID(string: TrackerServices.hid)], for: service)
+            }
         }
-        status = "核对 HID 描述"
-        peripheral.discoverCharacteristics([CBUUID(string:"2A4B"), CBUUID(string:"2A4D")], for: hid)
+        updateSearchStatus()
+    }
+
+    private func inspect(_ service: CBService, on peripheral: CBPeripheral, primary: Bool) {
+        let id = ObjectIdentifier(service)
+        guard checks[id] == nil else { return }
+        checks[id] = ReportService(service, primary: primary)
+        peripheral.discoverCharacteristics(nil, for: service)
+    }
+
+    var reportSummary: String {
+        let found = checks.values.filter { $0.reportMap != nil }.count
+        let complete = checks.values.filter(\.enumerated).count
+        let nested = checks.values.filter { !$0.primary }.count
+        let errors = failedChecks > 0 ? " · 读取错误 \(failedChecks)" : ""
+        return "报告检查 · 已查 \(complete)/\(checks.count) 个服务 · 包含的 HID \(nested) 个 · 报告表 \(found) 个" + errors +
+            "\nHID · 通知 \(notifications) · 有效 \(frames) · 格式不符 \(rejected) · 带编号 \(numbered)"
+    }
+
+    private func updateSearchStatus() {
+        guard !subscribed, !stopping, checks.values.allSatisfy(\.enumerated) else { return }
+        if !checks.values.contains(where: { $0.reportMap != nil }) {
+            status = failedChecks > 0 ? "未读到头追报告表，部分服务查询失败" : "未公开标准头追报告表"
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverIncludedServicesFor service: CBService, error: Error?) {
+        guard device === peripheral, !stopping, checks[ObjectIdentifier(service)] != nil else { return }
+        if error != nil { failedChecks += 1; updateSearchStatus(); return }
+        for hid in service.includedServices ?? [] where hid.uuid.uuidString == TrackerServices.hid {
+            inspect(hid, on: peripheral, primary: false)
+        }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        for c in service.characteristics ?? [] {
-            if c.uuid == CBUUID(string:"2A4B"), c.properties.contains(.read) { peripheral.readValue(for:c) }
-            if c.uuid == CBUUID(string:"2A4D") { peripheral.discoverDescriptors(for:c) }
-        }
+        guard device === peripheral, !stopping, let check = checks[ObjectIdentifier(service)] else { return }
+        check.enumerated = true
+        defer { updateSearchStatus() }
+        guard error == nil else { failedChecks += 1; return }
+        let characteristics = service.characteristics ?? []
+        let maps = characteristics.filter { $0.uuid.uuidString == "2A4B" && $0.properties.contains(.read) }
+        let reports = characteristics.filter { $0.uuid.uuidString == "2A4D" }
+        guard maps.count == 1, let reportMap = maps.first, reports.count >= 2 else { return }
+        check.reportMap = reportMap
+        check.expectedReferences = reports.count
+        if !subscribed { status = "核对头追报告表与编号" }
+        peripheral.readValue(for: reportMap)
+        for report in reports { peripheral.discoverDescriptors(for: report) }
+    }
+
+    private func check(for characteristic: CBCharacteristic) -> ReportService? {
+        guard let service = characteristic.service else { return nil }
+        return checks[ObjectIdentifier(service)]
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverDescriptorsFor characteristic: CBCharacteristic, error: Error?) {
-        for d in characteristic.descriptors ?? [] where d.uuid == CBUUID(string:"2908") { peripheral.readValue(for:d) }
+        guard device === peripheral, !stopping, let service = check(for: characteristic) else { return }
+        let refs = characteristic.descriptors?.filter { $0.uuid.uuidString == "2908" } ?? []
+        guard error == nil, refs.count == 1, let ref = refs.first else {
+            failedChecks += 1
+            service.expectedReferences -= 1
+            resolve(service)
+            return
+        }
+        peripheral.readValue(for: ref)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor descriptor: CBDescriptor, error: Error?) {
-        guard !stopping, error == nil, let info = descriptor.value as? Data, let c = descriptor.characteristic else { return }
-        if info == Data([1,3]), c.properties.contains(.read), c.properties.contains(.write) {
-            control = c
-            requestStartIfReady()
+        guard device === peripheral, !stopping, descriptor.uuid.uuidString == "2908",
+              let c = descriptor.characteristic, let service = check(for: c) else { return }
+        defer { resolve(service) }
+        service.expectedReferences -= 1
+        guard error == nil, let ref = descriptor.value as? Data, ref.count == 2 else { failedChecks += 1; return }
+        service.references[ref, default: []].append(c)
+    }
+
+    private func resolve(_ service: ReportService) {
+        guard !stopping, !subscribed, service.expectedReferences == 0, let device else { return }
+        for candidate in service.layouts {
+            guard let report = service.unique(candidate.inputID, type: 1), report.properties.contains(.notify),
+                  let identity = service.unique(candidate.identityID, type: 3), identity.properties.contains(.read) else { continue }
+            if let value = service.markers[candidate] {
+                layout = candidate
+                input = report
+                marker = value
+                map = service.map
+                if failedChecks == 0, TrackerServices.mayActivate(candidate, primary: service.primary,
+                    uuid: service.service.uuid.uuidString, requested: allowStart),
+                   let feature = service.unique(1, type: 3),
+                   feature.properties.contains(.read), feature.properties.contains(.write) {
+                    control = feature
+                }
+                subscribed = true
+                device.setNotifyValue(true, for: report)
+                status = "头追描述匹配，等待通知确认"
+                return
+            }
+            if service.requested.insert(candidate.identityID).inserted { device.readValue(for: identity) }
         }
-        if info == Data([1,1]), c.properties.contains(.notify) { input = c }
-        if info == Data([2,3]), c.properties.contains(.read) { peripheral.readValue(for:c) }
-        subscribe()
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard !stopping else { return }
+        guard device === peripheral, !stopping, let service = check(for: characteristic) else { return }
         guard error == nil, let data = characteristic.value else {
+            failedChecks += 1
             if characteristic === control { status = "读取传感器开关失败，未写入" }
             return
         }
@@ -342,43 +420,57 @@ final class SonyMotionLink: NSObject, @preconcurrency CBCentralManagerDelegate, 
             restore = data
             pendingStart = true
             peripheral.writeValue(next, for: characteristic, type: .withResponse)
-            status = "请求 100 Hz 姿态上报"
+            status = "请求耳机按描述符支持的最短间隔上报"
             return
         }
-        if characteristic.uuid == CBUUID(string:"2A4B") { map = data; verifiedMap = TrackerPacket.validMap(data) }
-        else if characteristic === input {
-            guard subscribed, let packet = TrackerPacket(data) else { return }
+        if characteristic === service.reportMap {
+            service.map = data
+            service.layouts = TrackerLayout.parse(data)
+            if !subscribed && service.layouts.isEmpty { status = "已读到报告表，未匹配支持的头追布局" }
+            resolve(service)
+        } else if characteristic === input {
+            guard subscribed, let layout else { return }
+            notifications += 1
+            guard let payload = layout.payload(data), let packet = TrackerPacket(payload) else {
+                rejected += 1
+                if frames == 0 { status = "收到 HID 通知，头追报告格式不符" }
+                return
+            }
+            if data.count == 14 { numbered += 1 }
             frames += 1
-            latest = PoseSample(time: ProcessInfo.processInfo.systemUptime, pose: packet.pose, epoch: packet.epoch, yawRate: -packet.velocity.z * 180 / .pi)
-            peak = max(peak, simd_length(packet.velocity) * 180 / .pi)
-            status = "HID 姿态 \(frames) 帧 · 峰值 \(Int(peak))°/秒"
-        } else if data.starts(with: "#AndroidHeadTracker#".utf8) { marker = data; verifiedName = true }
-        subscribe()
+            latest = PoseSample(time: ProcessInfo.processInfo.systemUptime, pose: packet.pose, epoch: packet.epoch,
+                                yawRate: packet.yawRate)
+            peak = max(peak, abs(packet.yawRate ?? 0))
+            status = "HID 姿态 \(frames) 帧" + (peak > 0 ? " · 水平峰值 \(Int(peak))°/秒" : " · 旋转向量")
+        } else {
+            for candidate in service.layouts where service.unique(candidate.identityID, type: 3) === characteristic {
+                if let value = candidate.marker(data) {
+                    service.markers[candidate] = value
+                } else if !subscribed {
+                    status = "头追协议标识未通过核对"
+                }
+            }
+            resolve(service)
+        }
     }
 
-    private func subscribe() {
-        guard !stopping, !subscribed, verifiedMap, verifiedName, let input, let device else { return }
-        subscribed = true
-        device.setNotifyValue(true, for: input)
-        status = "头追描述匹配，等待通知确认"
-    }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
-        guard characteristic === input, !stopping else { return }
+        guard device === peripheral, characteristic === input, !stopping else { return }
         guard error == nil, characteristic.isNotifying else { status = "系统未允许订阅头追报告"; return }
         status = "已订阅，等待头追输入"
         requestStartIfReady()
     }
 
     private func requestStartIfReady() {
-        guard !stopping, allowStart, !startRequested, frames == 0, verifiedMap, verifiedName,
+        guard !stopping, allowStart, !startRequested, frames == 0, layout != nil,
               subscribed, input?.isNotifying == true, let control, let device else { return }
         startRequested = true
         device.readValue(for: control)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard characteristic === control else { return }
+        guard device === peripheral, characteristic === control else { return }
         if pendingRestore { disconnect(); return }
         guard pendingStart else { return }
         pendingStart = false

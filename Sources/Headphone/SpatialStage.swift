@@ -22,7 +22,27 @@ struct HeadPose: Equatable, Sendable {
     }
 
     func relative(to origin: Self) -> Self {
-        Self(yaw: Self.wrap(yaw - origin.yaw), pitch: max(-85, min(85, pitch - origin.pitch)), roll: Self.wrap(roll - origin.roll))
+        if self == origin { return HeadPose() }
+        if origin.pitch == 0 && origin.roll == 0 {
+            return Self(yaw: Self.wrap(yaw - origin.yaw), pitch: max(-85, min(85, pitch)), roll: Self.wrap(roll))
+        }
+        // 把当前耳机的三个轴投影到正面校准时的坐标系。倾斜佩戴时，单独减欧拉角会串轴。
+        let base = origin.axes, now = axes
+        func dot(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> Double {
+            a.x*b.x + a.y*b.y + a.z*b.z
+        }
+        let yaw = atan2(dot(base.right, now.forward), dot(base.forward, now.forward))
+        let pitch = asin(min(1, max(-1, dot(base.up, now.forward))))
+        let roll = atan2(-dot(base.up, now.right), dot(base.up, now.up))
+        return Self(yaw: yaw * 180 / .pi, pitch: min(85, max(-85, pitch * 180 / .pi)), roll: roll * 180 / .pi)
+    }
+
+    private var axes: (right: SIMD3<Double>, forward: SIMD3<Double>, up: SIMD3<Double>) {
+        let a = yaw * .pi / 180, p = pitch * .pi / 180, r = roll * .pi / 180
+        let forward = SIMD3(sin(a)*cos(p), cos(a)*cos(p), sin(p))
+        let horizontal = SIMD3(cos(a), -sin(a), 0)
+        let vertical = SIMD3(-sin(a)*sin(p), -cos(a)*sin(p), cos(p))
+        return (horizontal*cos(r) - vertical*sin(r), forward, horizontal*sin(r) + vertical*cos(r))
     }
 
     func smoothed(toward next: Self, interval: Double) -> Self {

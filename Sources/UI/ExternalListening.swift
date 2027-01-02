@@ -98,17 +98,8 @@ struct ExternalListening: View {
                controller.settings.functions.contains(0xB2) {
                 gattControls(route: device)
             }
-            Toggle("同时尝试蓝牙 HID 直连", isOn: Binding(get: { lab.bluetoothMotion }, set: { lab.bluetoothMotion = $0 }))
-                .disabled(lab.active || lab.probing)
-            if lab.bluetoothMotion {
-                Toggle("主动请求陀螺仪上报", isOn: Binding(get: { lab.activateTracker }, set: { lab.activateTracker = $0 }))
-                    .disabled(lab.active || lab.probing)
-                Text("开启后，仅对已验证并处于关闭状态的标准头追接口请求供电和 100 Hz 上报。结束时尝试恢复，若意外断开请重新连接耳机。")
-                    .font(.footnote).foregroundStyle(.secondary)
-                Toggle("未找到时搜索 WF-1000XM5 广播", isOn: Binding(get: { lab.searchTracker }, set: { lab.searchTracker = $0 }))
-                    .disabled(lab.active || lab.probing)
-                Text("开启后，本次运行会记住同一音频输出上读到的配件。系统未列出耳机时，先只读重连，失败再搜索 6 秒。请确保附近只有这一副同型号耳机。历史重连和广播连接均不发送启动命令。")
-                    .font(.footnote).foregroundStyle(.secondary)
+            if lab.renderer == .system || lab.mode != .headphones {
+                TrackerOptions(lab: lab)
             }
             Button(lab.probing ? "检测中，请左右转头…" : "检测耳机传感器直连", systemImage: "gyroscope") {
                 lab.probe()
@@ -155,7 +146,7 @@ struct ExternalListening: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: { _ in Text("首次试听会记住当前预设，离开页面后耳机仍会保留试听效果。") }
-        } header: { Text("Apple Music 与其他播放器") } footer: {
+        } header: { Text("耳机直连与其他播放器") } footer: {
             Text("硬件 EQ 可用于外部播放器。App 内分层与双耳渲染仅用于本地文件和试听声。")
         }
     }
@@ -163,4 +154,24 @@ struct ExternalListening: View {
 
 private extension Dictionary where Key == String, Value == Int {
     var encodedEQ: Data { (try? JSONEncoder().encode(self)) ?? Data() }
+}
+
+
+struct TrackerOptions: View {
+    let lab: SpatialLab
+
+    var body: some View {
+        Toggle("同时尝试蓝牙 HID 直连", isOn: Binding(get: { lab.bluetoothMotion }, set: { lab.bluetoothMotion = $0 }))
+            .disabled(lab.active || lab.probing)
+        if lab.bluetoothMotion {
+            Toggle("主动请求陀螺仪上报", isOn: Binding(get: { lab.activateTracker }, set: { lab.activateTracker = $0 }))
+                .disabled(lab.active || lab.probing)
+            Text("开启后，仅对已验证并处于关闭状态的标准头追接口请求供电并按耳机支持的最短间隔上报。结束时尝试恢复，若意外断开请重新连接耳机。")
+                .font(.footnote).foregroundStyle(.secondary)
+            Toggle("未找到时搜索 WF-1000XM5 广播", isOn: Binding(get: { lab.searchTracker }, set: { lab.searchTracker = $0 }))
+                .disabled(lab.active || lab.probing)
+            Text("开启后，本次运行会记住同一音频输出上读到的配件。系统未列出耳机时，先只读重连，失败再搜索 6 秒。请确保附近只有这一副同型号耳机。历史重连和广播连接均不发送启动命令。")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
 }

@@ -74,10 +74,10 @@ enum TrackerControl {
             // 已有 ACL 选择位不变；不切换到 ISO。
             expected.append(Field(0xf410,1,1))
         }
-        let required = [0x840,0x841,0x855,0x851] + (v2 ? [0xf800,0xf801] : [])
+        let required: [Int] = [0x840,0x841,0x855,0x851] + (v2 ? [0xf800,0xf801] : [])
         guard selectors == required, stack.isEmpty, fields == expected,
               inputs == [Field(0x544,16,3), Field(0x545,16,3), Field(0x546,8,1)] else { return nil }
-        // 同一份报告原子请求 10ms、全功率以及全部事件。
+        // 请求描述符规定的最短间隔、全功率以及全部事件。
         return Data(v1 ? [UInt8(3)] : [UInt8(3),0])
     }
 }

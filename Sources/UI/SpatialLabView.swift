@@ -223,6 +223,9 @@ struct SpatialLabView: View {
         }
         .disabled(lab.active)
         .onChange(of: lab.mode) { _, _ in lab.message = ""; lab.recenter() }
+        if lab.mode == .headphones {
+            HeadphoneValidation(lab: lab)
+        }
         if lab.mode == .manual {
             Slider(value: $lab.manual, in: -120...120, step: 1) { Text("模拟头部转角") }
         }
@@ -309,7 +312,7 @@ struct SpatialLabView: View {
         switch lab.mode {
         case .still: return "无需运动传感器，播放本机双耳音效，声场不随转头变化。"
         case .camera: return "正视屏幕校准，再缓慢转头。收到有效原深感帧时会显示距离。画面和面部数据不保存、不上传。"
-        case .headphones: return "仅在收到连续耳机姿态时跟随转头。无数据时继续播放静态声场，不会自动开启摄像头。"
+        case .headphones: return "无姿态时保留静态声场，不会自动开启摄像头。单独检测和 Sony GATT 设置在下方「耳机直连与其他播放器」。"
         case .manual: return "滑动模拟转头，不使用摄像头或运动传感器。"
         }
     }

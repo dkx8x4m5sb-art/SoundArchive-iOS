@@ -29,6 +29,7 @@ struct TrackingFilter {
     }
     private(set) var distance: Float?
     private(set) var pose = HeadPose()
+    private(set) var measured = HeadPose()
     private(set) var frequency = 0
 
     var offset: Float { (distance ?? 0) - (baseDepth ?? distance ?? 0) }
@@ -43,16 +44,18 @@ struct TrackingFilter {
             let rate = min(240, 1 / dt)
             frequency = Int((frequency == 0 ? rate : Double(frequency) * 0.85 + rate * 0.15).rounded())
         }
+        let relative = value.pose.relative(to: origin ?? value.pose)
         if let rate = value.yawRate, rate.isFinite {
             velocity = min(400, max(-400, rate))
-        } else if let latest, dt > 0.002 && dt < 0.12 {
-            let speed = HeadPose.wrap(value.pose.yaw - latest.pose.yaw) / dt
+        } else if latest != nil, dt > 0.002 && dt < 0.12 {
+            let speed = HeadPose.wrap(relative.yaw - measured.yaw) / dt
             velocity = velocity * 0.55 + 0.45 * min(400, max(-400, speed))
         } else { velocity = 0 }
         latest = value
         count += 1
         if origin == nil { origin = value.pose }
-        pose = pose.smoothed(toward: value.pose.relative(to: origin ?? value.pose), interval: dt)
+        measured = relative
+        pose = pose.smoothed(toward: measured, interval: dt)
         if let depth = value.distance, (0.18...1.8).contains(depth) {
             let previous = distance ?? depth
             distance = previous + (depth - previous) * 0.22
@@ -69,6 +72,7 @@ struct TrackingFilter {
         velocity = 0
         origin = latest?.pose
         baseDepth = distance
+        measured = HeadPose()
         pose = HeadPose()
     }
 }
@@ -144,6 +148,12 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
         var sample: PoseSample?
         var disconnected = false
         var failed = false
+        var generation = 0
+        var callbackCount = 0
+        var errors = 0
+        var lastError: Int?
+        var connections = 0
+        var disconnections = 0
     }
     private let state = Mutex(State())
     private let manager = CMHeadphoneMotionManager()
@@ -154,21 +164,33 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
     @MainActor var services: [String] { link?.services ?? [] }
     @MainActor var details: String {
         guard let link else { return summary }
-        return summary + "\n蓝牙 · " + link.status + "\n查找 · " + link.lookup + "\n公开服务 · " +
+        return summary + "\n蓝牙 · " + link.status + "\n" + link.reportSummary + "\n查找 · " + link.lookup + "\n公开服务 · " +
             (link.services.isEmpty ? "未获得服务列表" : link.services.joined(separator: "、"))
     }
-    private var polling = false
+    @MainActor private var acquisition = MotionAcquisition(at: 0)
+    @MainActor private var intake = MotionIntake()
+    @MainActor private var pollFrames = 0
+    @MainActor private var lastPoll: Double?
+    @MainActor private var selectedCore = 0
+    @MainActor private var selectedHID = 0
     private var began = 0.0
     private var lastAttempt = -1.0
     @MainActor var summary: String {
-        let mode = polling ? "轮询" : "回调"
+        let mode = acquisition.phase.rawValue
+        let counts = state.withLock { $0 }
         let permission: String
         switch CMHeadphoneMotionManager.authorizationStatus() {
         case .authorized: permission = "已授权"
         case .notDetermined: permission = "未请求权限"
         default: permission = "权限受限"
         }
-        return "\(permission) · \(mode)\(manager.isDeviceMotionActive ? "已启动" : "未启动")"
+        let code = counts.lastError.map { "（最近代码 \($0)）" } ?? ""
+        return [
+            "\(permission) · \(mode)\(manager.isDeviceMotionActive ? "已启动" : "未启动")",
+            "Core Motion · 接口\(available ? "可用" : "不可用") · 连接通知 \(counts.connections) · 断开 \(counts.disconnections)",
+            "回调样本 \(counts.callbackCount) · 轮询新样本 \(pollFrames) · 错误 \(counts.errors)\(code)",
+            "时间异常 \(intake.outdated) · 无效值 \(intake.invalid) · 采用系统 \(selectedCore) / HID \(selectedHID) 帧"
+        ].joined(separator: "\n")
     }
 
     @MainActor func start(bluetoothOutput: String? = nil, route: String = "", activate: Bool = false, search: Bool = false) throws {
@@ -182,6 +204,7 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
         queue.maxConcurrentOperationCount = 1
         queue.qualityOfService = .userInteractive
         began = ProcessInfo.processInfo.systemUptime
+        acquisition = MotionAcquisition(at: began)
         manager.delegate = self
         manager.startConnectionStatusUpdates()
         requestUpdates()
@@ -192,25 +215,39 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
         if manager.delegate != nil { requestUpdates() }
     }
 
-    private func requestUpdates() {
-        if polling {
+    @MainActor private func requestUpdates() {
+        if acquisition.phase == .poll {
             if manager.isDeviceMotionAvailable && !manager.isDeviceMotionActive { manager.startDeviceMotionUpdates() }
             return
         }
         guard manager.isDeviceMotionAvailable, !manager.isDeviceMotionActive else { return }
+        let token = state.withLock { $0.generation }
         manager.startDeviceMotionUpdates(to: queue) { [weak self] motion, error in
             guard let motion, error == nil else {
-                self?.state.withLock { $0.failed = true; $0.sample = nil }
+                let code = (error as NSError?)?.code
+                self?.state.withLock { current in
+                    guard current.generation == token else { return }
+                    current.failed = true
+                    current.sample = nil
+                    current.errors += 1
+                    current.lastError = code
+                }
                 return
             }
             let pose = HeadPose(yaw: -motion.attitude.yaw * 180 / .pi, pitch: motion.attitude.pitch * 180 / .pi, roll: motion.attitude.roll * 180 / .pi)
             let sample = PoseSample(time: motion.timestamp, pose: pose)
-            self?.state.withLock { $0.sample = sample; $0.failed = false }
+            self?.state.withLock { current in
+                guard current.generation == token else { return }
+                current.callbackCount += 1
+                current.sample = sample
+                current.disconnected = false
+                current.failed = false
+            }
         }
     }
 
     func headphoneMotionManagerDidConnect(_ manager: CMHeadphoneMotionManager) {
-        state.withLock { $0.disconnected = false }
+        state.withLock { $0.disconnected = false; $0.connections += 1 }
         Task { @MainActor [weak self] in
             guard let self, self.manager.delegate != nil else { return }
             self.requestUpdates()
@@ -218,7 +255,7 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
     }
 
     func headphoneMotionManagerDidDisconnect(_ manager: CMHeadphoneMotionManager) {
-        state.withLock { $0.disconnected = true; $0.sample = nil }
+        state.withLock { $0.disconnected = true; $0.sample = nil; $0.disconnections += 1 }
     }
 
     @MainActor func read() throws -> PoseSample? {
@@ -226,24 +263,35 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
         if status == .restricted || status == .denied { throw LabError.deniedMotion }
         let now = ProcessInfo.processInfo.systemUptime
         let snapshot = state.withLock { $0 }
-        if snapshot.disconnected && link == nil { throw LabError.noMotion }
-        let elapsed = ProcessInfo.processInfo.systemUptime - began
-        if !polling && selector.coreSilent(at: now) && (elapsed >= 2.5 || snapshot.failed) {
+        // 先处理已经送达的样本。不能在超时切换的这个时刻丢掉首帧。
+        var frame = snapshot.disconnected || snapshot.failed ? nil : snapshot.sample
+        if acquisition.phase == .poll, let motion = manager.deviceMotion {
+            if lastPoll != motion.timestamp { pollFrames += 1; lastPoll = motion.timestamp }
+            frame = PoseSample(time: motion.timestamp,
+                               pose: HeadPose(yaw: -motion.attitude.yaw * 180 / .pi,
+                                              pitch: motion.attitude.pitch * 180 / .pi,
+                                              roll: motion.attitude.roll * 180 / .pi))
+        }
+        let clean = intake.consume(frame, at: now)
+        let chosen = selector.read(coreMotion: clean, bluetooth: link?.latest, now: now)
+        if chosen != nil {
+            if usingHID { selectedHID += 1 } else { selectedCore += 1 }
+        }
+        if let next = acquisition.transition(at: now, silent: selector.coreSilent(at: now), error: snapshot.failed) {
             manager.stopDeviceMotionUpdates()
-            polling = true
+            state.withLock { $0.generation += 1; $0.sample = nil; $0.failed = false }
+            if next == .retry {
+                manager.stopConnectionStatusUpdates()
+                manager.startConnectionStatusUpdates()
+            }
             requestUpdates()
         }
+        let elapsed = now - began
         if elapsed - lastAttempt >= 1 {
             retryIfAvailable()
             lastAttempt = elapsed
         }
-        var frame = polling || snapshot.disconnected || snapshot.failed ? nil : snapshot.sample
-        if polling, let motion = manager.deviceMotion {
-            frame = PoseSample(time: motion.timestamp,
-                              pose: HeadPose(yaw: -motion.attitude.yaw * 180 / .pi,
-                                             pitch: motion.attitude.pitch * 180 / .pi, roll: motion.attitude.roll * 180 / .pi))
-        }
-        return selector.read(coreMotion: frame, bluetooth: link?.latest, now: now)
+        return chosen
     }
 
     @MainActor func stop() {
@@ -252,6 +300,7 @@ final class HeadphoneFeed: NSObject, CMHeadphoneMotionManagerDelegate, @unchecke
         manager.delegate = nil
         manager.stopDeviceMotionUpdates()
         manager.stopConnectionStatusUpdates()
+        state.withLock { $0.generation += 1; $0.sample = nil }
         queue.cancelAllOperations()
     }
 }

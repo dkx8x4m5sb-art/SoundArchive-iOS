@@ -6,6 +6,7 @@ struct MDRMotionAudit {
     private(set) var enabled: Bool?
     private(set) var optimizationAvailable: Bool?
     private(set) var optimized: Bool?
+    private(set) var sarServices: [UInt8]?
 
     init(functions: Set<UInt8>) { self.functions = functions }
 
@@ -19,10 +20,16 @@ struct MDRMotionAudit {
         var list: [[UInt8]] = []
         if functions.contains(0xB2) { list += [[0xB2, 0x10], [0xB6, 0x10]] }
         if let calibration { list.append([0xB2, calibration]) }
+        if functions.contains(0xB0) { list.append([0xB0, 0x00]) }
         return list
     }
 
     mutating func receive(_ payload: [UInt8]) {
+        if payload.count >= 3, payload[0] == 0xB1, payload[1] == 0, functions.contains(0xB0) {
+            guard payload.count == 3 + Int(payload[2]) else { return }
+            sarServices = Array(payload.dropFirst(3))
+            return
+        }
         guard payload.count >= 3, payload[2] <= 1 else { return }
         let status = payload[0] == 0xB3 || payload[0] == 0xB5
         if payload[1] == 0x10, functions.contains(0xB2), payload.count == 3 {
@@ -49,6 +56,18 @@ struct MDRMotionAudit {
             let state = optimizationAvailable.map { $0 ? "可用" : "不可用" } ?? "未回复"
             let value = optimized.map { $0 ? "已优化" : "未优化" } ?? "未知"
             rows.append("SAR 传感器优化 · " + state + " · " + value)
+        }
+        if functions.contains(0xB0) {
+            if let sarServices {
+                let names = sarServices.map { code in
+                    switch code {
+                    case 0: "LOCA_APP"
+                    case 1: "SSCP"
+                    default: "其他（\(code)）"
+                    }
+                }
+                rows.append("SAR 服务 · " + (names.isEmpty ? "无" : names.joined(separator: "、")))
+            } else { rows.append("SAR 服务 · 未回复") }
         }
         rows.append("以上为耳机功能与设置，连续姿态以实际帧数为准。")
         return rows.joined(separator: "\n")

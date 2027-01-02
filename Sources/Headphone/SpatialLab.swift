@@ -85,13 +85,30 @@ final class SpatialLab {
     private(set) var outputLatency = 0.0
     private(set) var motionPath = "Core Motion"
     private(set) var diagnostic = ""
+    private(set) var playbackDiagnostic = ""
+    private(set) var evidence = MotionEvidence()
+    @ObservationIgnored private var reportRoute = ""
     private(set) var probing = false
     @ObservationIgnored private var probeTask: Task<Void, Never>?
 
     @ObservationIgnored private var previousServices = ServiceComparison()
 
     // 只订阅运动数据，不启动音频会话，避免中断外部播放器。
-    func clearDiagnostic() { diagnostic = "" }
+    func clearDiagnostic() { diagnostic = ""; playbackDiagnostic = "" }
+
+    /// 只使用正在连接的耳机。固定雨声供听感核对，左右验证使用未经预测的实际角度。
+    func testHeadTurn() {
+        guard !active, !loading, !probing, renderer == .app, mode == .headphones,
+              clip?.kind == .demo, !SonyHeadphoneController.shared.gatt.busy else { return }
+        guard output != nil else { message = LabError.headphones.localizedDescription; return }
+        orbit = false
+        center = 0
+        fixed = true
+        bypass = false
+        looping = true
+        elapsed = 0
+        start()
+    }
 
     func probe() {
         guard !active, !probing, !loading, output != nil else {
@@ -99,6 +116,7 @@ final class SpatialLab {
             return
         }
         let route = output?.uid ?? ""
+        reportRoute = route
         probing = true
         diagnostic = "正在检测，请缓慢左右转头…"
         probeTask = Task {
@@ -120,36 +138,30 @@ final class SpatialLab {
                 try feed.start(bluetoothOutput: bluetoothMotion ? output?.portName : nil, route: output?.uid ?? "", activate: activateTracker, search: searchTracker)
                 sony.beginMotionAudit(output: output?.portName ?? "")
                 var measurements = TrackingFilter()
-                var samples = 0
-                var last: TimeInterval = -1
-                var angle = 0.0
-                var lastArrival = -1.0
-                var valid = false
-                let extended = bluetoothMotion && searchTracker
-                for tick in 0..<(extended ? 800 : 400) {
-                    if extended && tick % 50 == 0 && !valid {
-                        diagnostic = "正在检测，请缓慢左右转头…（约 \(16 - tick / 50) 秒）"
+                var observation = MotionEvidence()
+                let duration: TimeInterval = bluetoothMotion && searchTracker ? 16 : 8
+                let finish = ProcessInfo.processInfo.systemUptime + duration
+                var lastUpdate = 0.0
+                while ProcessInfo.processInfo.systemUptime < finish {
+                    try await Task.sleep(for: .milliseconds(12))
+                    guard output?.uid == route else { return }
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if let sample = try feed.read() {
+                        let ready = measurements.accept(sample)
+                        observation.record(sample, relative: measurements.measured, accepted: ready)
                     }
-                    try await Task.sleep(for: .milliseconds(20))
-                    if let sample = try feed.read(), sample.time > last {
-                        last = sample.time
-                        lastArrival = ProcessInfo.processInfo.systemUptime
-                        samples += 1
-                        valid = measurements.accept(sample)
-                        if valid {
-                            angle = max(angle, abs(measurements.pose.yaw))
-                            diagnostic = "耳机姿态 · \(measurements.frequency) Hz · 最大转角 \(Int(angle))°"
-                        }
+                    if now - lastUpdate >= 0.20 {
+                        lastUpdate = now
+                        observation.expire(at: now)
+                        let remaining = max(0, Int(ceil(finish - now)))
+                        diagnostic = observation.guidance + " · \(remaining) 秒\n" + observation.summary
                     }
                 }
-                let stale = ProcessInfo.processInfo.systemUptime - lastArrival > 0.45
-                if !valid || stale {
-                    diagnostic = "未收到连续耳机姿态 · \(samples) 帧。" +
-                        (feed.available ? "iOS 报告接口可用，未确认耳机支持。" : "iOS 未提供运动接口。")
-                } else if angle < 2 {
-                    diagnostic = "收到 \(samples) 帧，未测到明显转动。请转头再试。"
+                observation.expire(at: ProcessInfo.processInfo.systemUptime)
+                diagnostic = observation.summary
+                if observation.frames > 0 {
+                    diagnostic += feed.usingHID ? "\n来源 · 蓝牙 HID" : "\n来源 · Core Motion"
                 }
-                if feed.usingHID { diagnostic += "\n来源 · 蓝牙 HID" }
             } catch {
                 if !Task.isCancelled { diagnostic = error.localizedDescription }
             }
@@ -364,7 +376,7 @@ final class SpatialLab {
                     let mixer = try await withTaskCancellationHandler(operation: { try await job.value },
                                                                       onCancel: { job.cancel() })
                     try Task.checkCancellation()
-                    try await beginTracking()
+                    if mode != .headphones { try await beginTracking() }
                     try Task.checkCancellation()
                     try activate(surround: false)
                     let graph = try SpatialStage(mixer: mixer)
@@ -376,6 +388,11 @@ final class SpatialLab {
                     stage = graph
                     render()
                     try graph.start()
+                    // 先建立耳机输出，再订阅运动，避免路由切换时订阅了旧设备。
+                    if mode == .headphones {
+                        try await beginTracking()
+                        try Task.checkCancellation()
+                    }
                     waiting = false
                     running = true
                     try await monitor(mixer)
@@ -407,6 +424,10 @@ final class SpatialLab {
             pose = HeadPose(yaw: manual)
         case .still: source = .still
         case .headphones:
+            guard output?.uid == routeID else { throw LabError.headphones }
+            reportRoute = routeID
+            playbackDiagnostic = ""
+            evidence = MotionEvidence()
             let feed = HeadphoneFeed()
             motion = feed
             source = .headphones
@@ -430,6 +451,10 @@ final class SpatialLab {
     @ObservationIgnored private var recovery = PoseRecovery()
 
     private func endTracking() {
+        if let motion, !routeID.isEmpty, output?.uid == routeID {
+            evidence.expire(at: ProcessInfo.processInfo.systemUptime)
+            playbackDiagnostic = "播放中检测 · " + evidence.summary + "\n" + motion.details
+        }
         motion?.stop()
         motion = nil
         camera?.stop()
@@ -516,7 +541,11 @@ final class SpatialLab {
             guard motion != nil || camera != nil else { continue }
             do {
                 let sample = try motion?.read() ?? camera?.read()
-                if let sample, filter.accept(sample) {
+                let accepted = sample.map { filter.accept($0) } ?? false
+                if let sample, motion != nil {
+                    evidence.record(sample, relative: filter.measured, accepted: accepted)
+                }
+                if accepted {
                     window.received(at: now)
                     motionPath = motion?.usingHID == true ? "蓝牙 HID" : "Core Motion"
                     let target = prediction && motion != nil ? filter.projected(latency: outputLatency) : filter.pose
@@ -533,6 +562,7 @@ final class SpatialLab {
                     frequency = 0
                     depthCM = nil
                     if motion != nil {
+                        if !evidence.lost { evidence.expire(at: now) }
                         let centered = recovery.step(nil, now: now)
                         if pose != centered { pose = centered; render() }
                         if window.expired(at: now) { continueWithoutMotion(LabError.noMotion) }
@@ -551,6 +581,7 @@ final class SpatialLab {
         manual = 0
         recovery = PoseRecovery()
         filter.recenter()
+        evidence.resetAngles()
         pose = HeadPose()
         render()
     }
@@ -575,7 +606,11 @@ final class SpatialLab {
     func routeChanged() {
         let previousOutput = outputName
         refreshOutput()
-        if previousOutput != outputName { probeTask?.cancel(); diagnostic = "" }
+        if previousOutput != outputName || (!reportRoute.isEmpty && output?.uid != reportRoute) {
+            probeTask?.cancel()
+            clearDiagnostic()
+            reportRoute = ""
+        }
         if active && !routeID.isEmpty && output?.uid != routeID {
             stop()
             message = "音频输出已改变，已停止试听。"

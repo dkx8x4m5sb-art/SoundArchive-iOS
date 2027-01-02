@@ -437,7 +437,7 @@ extension SpatialLabTests {
 extension SpatialLabTests {
     func testXM5MotionCapabilitiesOnlyIssueReads() {
         let audit = MDRMotionAudit(functions: [0xB0, 0xB2, 0xB6, 0xB7, 0xB8, 0xFF])
-        XCTAssertEqual(audit.queries, [[0xB2, 0x10], [0xB6, 0x10], [0xB2, 0x21]])
+        XCTAssertEqual(audit.queries, [[0xB2, 0x10], [0xB6, 0x10], [0xB2, 0x21], [0xB0, 0x00]])
         XCTAssertTrue(audit.summary.contains("加速度计型（B7）"))
         XCTAssertTrue(MDRMotionAudit(functions: [0xB7, 0xFF]).queries.isEmpty)
         XCTAssertEqual(MDRMotionAudit(functions: [0xB5, 0xB3]).queries, [[0xB2, 0x20]])
